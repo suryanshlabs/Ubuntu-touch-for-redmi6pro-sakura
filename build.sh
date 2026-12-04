@@ -48,6 +48,42 @@ if [ ! -f "$BUILD_TOOLS_DIR/build.sh" ]; then
     git clone --depth 1 -b "$BUILD_TOOLS_BRANCH" "$BUILD_TOOLS_REPO" "$BUILD_TOOLS_DIR"
 fi
 
+# The tools run `make <defconfig>` and then compile what that produced. Editing the
+# defconfig file alone did not reach the compiler on this toolchain - v0.1.0 to v0.1.2
+# shipped a stock LineageOS kernel that way (docs/PORTING_LOG.md, v0.1.3) - so the call to
+# scripts/merge-kernel-config.sh is inserted directly after the defconfig step, where the
+# fragment is folded into the generated .config that the compile actually reads.
+# Idempotent: the marker keeps a second run from inserting it twice.
+patch_build_tools() {
+    local f="$BUILD_TOOLS_DIR/build/build-kernel.sh"
+    [ -f "$f" ] || return 0
+    if grep -q "sakura-merge-kernel-config" "$f"; then
+        return 0
+    fi
+    python3 - "$f" <<'PY'
+import sys
+
+path = sys.argv[1]
+with open(path) as fh:
+    src = fh.read()
+needle = 'make O="$OUT" $MAKEOPTS $deviceinfo_kernel_defconfig'
+if needle not in src:
+    sys.exit("build.sh: cannot find the defconfig step in " + path)
+line = (
+    '\n# sakura-merge-kernel-config: fold device/halium.config into the generated .config\n'
+    '"${SAKURA_ROOT:?}"/scripts/merge-kernel-config.sh "$KERNEL_DIR" "$OUT" "$MAKEOPTS" || exit 1'
+)
+with open(path, "w") as fh:
+    fh.write(src.replace(needle, needle + line, 1))
+PY
+    echo "==> Patched $f to merge the Halium config fragment after the defconfig step"
+}
+
+patch_build_tools
+
+# merge-kernel-config.sh is called from inside the tools' build, by absolute path.
+export SAKURA_ROOT="$ROOT"
+
 # Optional GCC fallback: the upstream scripts source ./deviceinfo themselves, so the only
 # way to switch the toolchain from outside is to patch that file for the duration of the
 # build. It is restored on exit, including on failure.
