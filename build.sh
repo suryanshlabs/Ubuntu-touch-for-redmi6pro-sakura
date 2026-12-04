@@ -173,7 +173,7 @@ if [ -f "$KERNEL_IMAGE" ]; then
     echo "    vmlinux ovl_fill_super symbols: $(readelf -sW "$KERNEL_OBJ_DIR/vmlinux" 2>/dev/null | grep -c ovl_fill_super || true)"
     echo "==> Kernel config embedded in $(basename "$KERNEL_IMAGE")"
     "$ROOT/scripts/verify-kernel-config.sh" "$KERNEL_IMAGE" "$BUILD_DIR/downloads/$KERNEL_DIR_NAME" \
-        || echo "==> WARNING: the embedded config disagrees with autoconf.h (see above)" >&2
+        || { echo "==> The kernel inside $(basename "$KERNEL_IMAGE") does not carry the Halium options; refusing to package it" >&2; exit 1; }
 else
     echo "==> $KERNEL_IMAGE not built (clone-only run?), skipping the kernel config check"
 fi

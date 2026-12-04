@@ -3,12 +3,15 @@
 A community Ubuntu Touch 24.04 (Halium 10) port for the **Xiaomi Redmi 6 Pro — codename
 `sakura`**, delivered as an **OrangeFox / TWRP flashable zip**.
 
-> **Status: builds and flashes, does not boot yet.** Releases up to v0.1.2 installed but
-> stopped on the Xiaomi MI logo: their boot image carried a kernel compiled from the stock
-> LineageOS defconfig, without devtmpfs, overlayfs, user namespaces, cgroups, veth or SysV
-> IPC. v0.1.3-beta enables those options and now *fails the build* if the compiled kernel is
-> missing any of them. The port stays WIP until a zip boots on a phone; see
-> [docs/PORTING_LOG.md](docs/PORTING_LOG.md) for exactly what is verified and what is not.
+> **Status: builds and flashes, does not boot yet.** Every release so far installs and then
+> stops on the Xiaomi MI logo. v0.1.4-beta settles one question and one only: the kernel
+> **is** configured correctly - it contains devtmpfs, overlayfs, user namespaces, cgroups,
+> veth and SysV IPC, and the build now *fails* unless all 25 options are present in the
+> compiled `vmlinux` *and* in the config embedded in the packaged boot image. Earlier audits
+> said otherwise because this vendor kernel hardcodes `/proc/config.gz` to a different
+> defconfig file; that is fixed too, so the kernel reports its real config on device. The
+> MI-logo hang is therefore **not** a kernel-config problem, and its cause is still open.
+> See [docs/PORTING_LOG.md](docs/PORTING_LOG.md) for what is verified and what is not.
 
 ---
 

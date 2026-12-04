@@ -7,17 +7,16 @@
 #
 # A defconfig is read top to bottom and the last assignment for a symbol wins
 # (scripts/kconfig/confdata.c, conf_read_simple prints "override: reassigning to symbol
-# X" and keeps the later value), so simply appending the fragment should be enough. It
-# was not: every release up to and including v0.1.2 was built from the untouched
-# LineageOS defconfig, so the boot images shipped without CONFIG_DEVTMPFS, CONFIG_USER_NS,
-# CONFIG_MEMCG, CONFIG_OVERLAY_FS, CONFIG_VETH and CONFIG_SYSVIPC and could never boot
-# (evidence and reasoning in docs/PORTING_LOG.md, "v0.1.3").
+# X" and keeps the later value), so appending the fragment is enough. It also cannot hurt
+# to be explicit, so this script removes every earlier assignment of a symbol the fragment
+# sets, appends the fragment, and then checks that each symbol is now assigned exactly once,
+# with the fragment's value.
 #
-# So this script no longer relies on that ordering. It removes every earlier assignment
-# of a symbol the fragment sets, then appends the fragment, then checks that each symbol
-# is now assigned exactly once, with the fragment's value. scripts/verify-kernel-config.sh
-# checks the same list again inside the compiled kernel, which is the only place that
-# cannot lie.
+# Note on a false alarm that cost several releases: the released boot images were audited
+# with scripts/extract-ikconfig, which reads the config blob the kernel embeds for
+# /proc/config.gz. This vendor tree hardcodes that blob's source to a *different* defconfig
+# (see step 5), so the audit kept reporting the stock config even though the Halium options
+# were compiled in. The kernel was never misconfigured; the way it reported its config was.
 #
 # Usage: scripts/prepare-kernel-config.sh [build-dir]
 #
@@ -101,7 +100,26 @@ rm -f "$DEFCONFIG.merge.tmp"
     echo "$MARK_END"
 } >> "$DEFCONFIG"
 
-# 5. Assert the result: one assignment per symbol, and it is the fragment's line.
+# 5. Make the kernel's embedded config (/proc/config.gz) tell the truth.
+#
+#    kernel/Makefile in this vendor tree reads:
+#        $(obj)/config_data.gz: arch/arm64/configs/sakura-perf_defconfig FORCE
+#    so the blob that ends up in the image - and that scripts/extract-ikconfig reads back
+#    out of a boot image - is always sakura-perf_defconfig, whatever config the build
+#    really used. Point it at the config that is actually compiled so on-device debugging
+#    (and any later audit of a released boot.img) is not misled.
+KERNEL_MAKEFILE="$KERNEL_DIR/kernel/Makefile"
+if [ -f "$KERNEL_MAKEFILE" ]; then
+    sed -i -E 's|^\$\(obj\)/config_data\.gz: .* FORCE$|$(obj)/config_data.gz: $(KCONFIG_CONFIG) FORCE|' \
+        "$KERNEL_MAKEFILE"
+    if ! grep -qF '$(obj)/config_data.gz: $(KCONFIG_CONFIG) FORCE' "$KERNEL_MAKEFILE"; then
+        echo "prepare-kernel-config: could not point kernel/config_data.gz at the real .config" >&2
+        exit 1
+    fi
+    echo "==> kernel/config_data.gz now embeds the .config that is actually built"
+fi
+
+# 6. Assert the result: one assignment per symbol, and it is the fragment's line.
 ERRORS=0
 for line in "${FRAG_LINES[@]}"; do
     sym="${line%%=*}"

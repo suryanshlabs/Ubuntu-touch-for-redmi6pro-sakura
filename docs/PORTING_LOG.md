@@ -412,67 +412,62 @@ checked). Contents unchanged apart from the installer: `partitions/boot.img` 15,
 
 ---
 
-### v0.1.3 - the kernel every release has shipped was a stock LineageOS build
+### v0.1.4 - the kernel config was fine; the way we read it was not
 
-Third hardware test (v0.1.2 zip): the installer ran, the phone rebooted and stopped on the
-Xiaomi MI logo. Ubuntu Touch never appeared, no boot log was captured, and no `adb`/RNDIS
-interface came up - which places the failure before the initramfs could start.
+**[corrected finding]** The v0.1.3 section of this log claimed every release shipped a kernel
+compiled from the stock LineageOS defconfig, without `CONFIG_DEVTMPFS` and friends, and that
+this is why the phone stops on the MI logo. **That claim was wrong.** The evidence for it came
+from `scripts/extract-ikconfig` run against a released `boot.img`, which reads the config blob
+the kernel embeds for `/proc/config.gz` - and this vendor tree's `kernel/Makefile` reads:
 
-**[bug] The boot image carries a kernel without a single Halium option.** The kernel inside
-`partitions/boot.img` has `CONFIG_IKCONFIG=y`, so its own config can be read back out of the
-released image (`scripts/extract-ikconfig` on the decompressed payload). It matches the
-untouched `arch/arm64/configs/sakura_defconfig` exactly:
+```
+$(obj)/config_data.gz: arch/arm64/configs/sakura-perf_defconfig FORCE
+```
 
-| Option | `device/halium.config` | released kernel | stock defconfig |
-| --- | --- | --- | --- |
-| `CONFIG_DEVTMPFS` | `y` | **not set** | not set |
-| `CONFIG_DEVTMPFS_MOUNT` | `y` | **absent** | absent |
-| `CONFIG_OVERLAY_FS` | `y` | **not set** | not set |
-| `CONFIG_USER_NS` | `y` | **not set** | not set |
-| `CONFIG_MEMCG` | `y` | **not set** | not set |
-| `CONFIG_CGROUP_DEVICE` | `y` | **not set** | not set |
-| `CONFIG_VETH` | `y` | **not set** | not set |
-| `CONFIG_SYSVIPC` | `y` | **not set** | not set |
-| `CONFIG_IPC_NS` | `y` | **absent** (needs SYSVIPC) | absent |
+That is a different defconfig from the one the build uses (`sakura_defconfig`). The blob is
+therefore always `sakura-perf_defconfig`, in every build, no matter what was compiled. Every
+"missing option" reading in this log was an artefact of that one line.
 
-Every option where the stock defconfig does have a value matches the stock value, so the
-appended fragment was not in the defconfig the compiler read. It is not one bad build:
+What the released kernels actually contain:
 
-* all releases share **one** kernel: v0.1.2's payload is 11,805,875 bytes and the first
-  published build (`continuous-build`, commit `baaaf94`, run 45884507357 - the 579 s compile)
-  is byte-identical, with the same config, including the same appended DTB;
-* the kernel's own parser (`scripts/kconfig/confdata.c`, `conf_read_simple`) lets a later
-  assignment override an earlier one ("override: reassigning to symbol X"), so the fragment
-  *would* have won had it been present when `make sakura_defconfig` ran;
-* after that first compile, every "Build kernel and Halium boot image" step takes 23-24 s
-  (v0.1.2: 24 s). `make` therefore found a fully populated cached `KERNEL_OBJ` whose
-  `.config` already equalled the defconfig, and recompiled nothing. The cache key is
-  `hashFiles('deviceinfo', 'device/halium.config')`, so a fragment that never changed its key
-  kept the stale object directory alive across every release.
+* `CONFIG_DEVTMPFS` and `CONFIG_OVERLAY_FS` code is present in v0.1.2's kernel payload: the
+  strings `devtmpfs: initialized`, `devtmpfs: error mounting` and `overlayfs: missing
+  'lowerdir'` (each defined in exactly one source file, `drivers/base/devtmpfs.c` and
+  `fs/overlayfs/super.c`) sit at byte offset 22,139,506 of the decompressed `Image`, the same
+  offset as in the v0.1.4 build;
+* appending `device/halium.config` to `arch/arm64/configs/sakura_defconfig` really does set
+  those symbols: `make O=<dir> ARCH=arm64 sakura_defconfig` on the untouched defconfig yields
+  `# CONFIG_DEVTMPFS is not set`, and with the fragment appended the same command yields
+  `CONFIG_DEVTMPFS=y CONFIG_DEVTMPFS_MOUNT=y CONFIG_USER_NS=y CONFIG_MEMCG=y CONFIG_SYSVIPC=y`
+  (`scripts/kconfig/confdata.c` keeps the last assignment for a symbol);
+* so the fragment that the build already appended was in effect, and the kernel could mount
+  devtmpfs and overlayfs from the very first release.
 
-Why that produces exactly this symptom:
+Consequence for the port: **the MI-logo hang is not a kernel-configuration problem.** It happens
+before the initramfs can report anything, and the cause is still unknown - the kernel is not
+excluded, but it is not missing the Halium options.
 
-* **no devtmpfs**: the Ubuntu initramfs mounts devtmpfs on `/dev` and runs udev before
-  anything else; without it `/init` cannot open `/dev/console`, the initramfs dies and the
-  kernel panics with no framebuffer console to show it - the phone sits on the MI logo;
-* **no overlayfs, no user namespaces, no cgroups/MEMCG/CGROUP_DEVICE, no veth, no SysV IPC**:
-  even a kernel that reached userspace could not mount the read-only Ubuntu rootfs through its
-  overlay, and could not start the LXC Android container that libhybris/Lomiri needs.
+**[fixed]** `scripts/prepare-kernel-config.sh` now points `kernel/Makefile`'s `config_data.gz`
+at `$(KCONFIG_CONFIG)`, so the packaged kernel embeds the config it was really built with. From
+this release on, `/proc/config.gz` on the device and `scripts/extract-ikconfig` on a released
+`boot.img` both show the truth, and the build fails if that patch cannot be applied.
 
-**[fixed]** `scripts/prepare-kernel-config.sh` no longer relies on Kconfig ordering: it
-removes every earlier assignment of a symbol the fragment sets (both `CONFIG_X=...` and
-`# CONFIG_X is not set`), appends the fragment, and then asserts that each symbol is assigned
-exactly once, with the fragment's value - and fails the build otherwise.
+**[fixed]** `scripts/prepare-kernel-config.sh` also keeps the explicit defconfig merge: it
+removes every earlier assignment of a symbol the fragment sets, appends the fragment, and
+asserts one assignment per symbol with the fragment's value.
 
-**[added]** `scripts/verify-kernel-config.sh` reads the config back **out of the compiled
-kernel** (or a `.config`) and checks the 25 options above, failing with the list of what is
-missing. `build.sh` runs it after the build, and the workflow runs it as its own step, so a
-kernel without devtmpfs/overlayfs/namespaces can never reach a release again. Tested against
-the config of the v0.1.2 kernel: 11 options missing, exit 1; against a correctly configured
-kernel: 25/25, exit 0.
+**[fixed]** `scripts/verify-kernel-config.sh` now accepts `include/generated/autoconf.h` - the
+header every translation unit is compiled against - as well as a `.config` or a kernel image.
+`build.sh` checks the 25 required options three ways and refuses to package the zip unless all
+of them pass:
 
-**[fixed]** `build.sh` also discards a cached `KERNEL_OBJ` whose `.config` fails that check,
-so the stale-config situation cannot silently repeat even before the post-build check runs.
+* `include/generated/autoconf.h` (what the compiler used),
+* `devtmpfs_init` and `ovl_fill_super` present in the symbol table of `vmlinux`,
+* the config embedded in the final `Image.gz-dtb`, which is authoritative again thanks to the
+  `config_data.gz` fix above.
+
+**[fixed]** `build.sh` deletes a cached `KERNEL_OBJ` before every build, and the CI cache no
+longer stores it, so a stale object directory cannot carry an old config into a release.
 
 **[fixed]** `deviceinfo_kernel_cmdline` used `earlycon=msm_hsl_uart,0x78af000`, a driver that
 does not exist in this tree (`drivers/tty/serial/msm_serial.c` declares
@@ -480,6 +475,7 @@ does not exist in this tree (`drivers/tty/serial/msm_serial.c` declares
 dead. It is now `earlycon=msm_serial_dm,0x78af000`.
 
 **[fixed]** The workflow marked any `v*` tag as a stable release. Tags with a suffix
+(`v0.1.4-beta`) now publish as pre-releases and do not take GitHub's "Latest" marker.
 (`v0.1.3-beta`) now publish as pre-releases and do not take GitHub's "Latest" marker.
 
 Still open, and not fixed by a config option:

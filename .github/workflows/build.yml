@@ -17,7 +17,7 @@ on:
       port_version:
         description: 'Port version embedded in the artifact name'
         required: false
-        default: '0.1.3'
+        default: '0.1.4'
 
 permissions:
   contents: write
@@ -27,7 +27,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  PORT_VERSION: ${{ inputs.port_version || '0.1.3' }}
+  PORT_VERSION: ${{ inputs.port_version || '0.1.4' }}
 
 jobs:
   build:
@@ -61,7 +61,7 @@ jobs:
         with:
           # The kernel object directory is deliberately not cached: build.sh rebuilds the
           # kernel from scratch so the boot image can never be linked from objects built
-          # with an older config (docs/PORTING_LOG.md, v0.1.3).
+          # with an older config (docs/PORTING_LOG.md, v0.1.4).
           path: |
             workdir/downloads
             !workdir/downloads/KERNEL_OBJ
@@ -169,10 +169,17 @@ jobs:
             * full guide: `docs/INSTALL_ME.md`
 
             **Status: untested on hardware.** No one has booted this image on a real phone yet.
-            Earlier builds (v0.1.0 - v0.1.2) could not boot at all: they shipped a kernel built
-            from the stock LineageOS defconfig, without devtmpfs, overlayfs, user namespaces,
-            cgroups, veth and SysV IPC. This build's kernel is checked for those options before
-            it is packaged (`scripts/verify-kernel-config.sh`), and the check fails the run.
+            v0.1.0 - v0.1.2 install and then stop on the Xiaomi MI logo.
+
+            This build settles what that is *not*: the kernel is configured correctly. This tree
+            hardcodes the kernel's embedded config (`/proc/config.gz`, and what `extract-ikconfig`
+            reads back out of a boot image) to `sakura-perf_defconfig` instead of the config that
+            is actually built, which is why earlier audits reported the Halium options missing.
+            That is patched here, and the build now refuses to package unless all 25 options are
+            present in `include/generated/autoconf.h`, in the symbols of the compiled `vmlinux`,
+            and in the config embedded in the final `Image.gz-dtb`.
+
+            The MI-logo hang is therefore still unexplained; see `docs/PORTING_LOG.md`.
 
             Verify before flashing:
 
