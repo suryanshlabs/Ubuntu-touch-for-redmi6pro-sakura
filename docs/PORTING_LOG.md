@@ -476,6 +476,22 @@ dead. It is now `earlycon=msm_serial_dm,0x78af000`.
 
 **[fixed]** The workflow marked any `v*` tag as a stable release. Tags with a suffix
 (`v0.1.4-beta`) now publish as pre-releases and do not take GitHub's "Latest" marker.
+
+**Release `v0.1.4-beta`** (prerelease, commit `bea537e`, run 47410822968): kernel step recompiled
+from scratch (2,673 objects), `autoconf.h` and the `vmlinux` symbol check passed, and the config
+inside the packaged `Image.gz-dtb` is now the real one. Verified after download:
+
+| | |
+| --- | --- |
+| asset | `sakura-ut24.04-halium10-v0.1.4-20261204-bea537e.zip` (1,198,002,807 bytes) |
+| sha256 | `ac0fb3fa10c93a0b53d52e95167ee970cde0a4dc28f6cf97bba453ab41839ad6` (matches the published `.sha256`) |
+| `partitions/boot.img` | 15,917,056 bytes, header v0, pagesize 2048, kernel payload 11,805,030 bytes |
+| embedded config | `scripts/extract-ikconfig` on the decompressed `Image` gives 4,977 lines with `CONFIG_DEVTMPFS=y`, `CONFIG_DEVTMPFS_MOUNT=y`, `CONFIG_OVERLAY_FS=y`, `CONFIG_USER_NS=y`, `CONFIG_MEMCG=y`, `CONFIG_CGROUP_DEVICE=y`, `CONFIG_VETH=y`, `CONFIG_SYSVIPC=y`, `CONFIG_IPC_NS=y`, `CONFIG_PID_NS=y` |
+| verifier | `scripts/verify-kernel-config.sh` on that config: all 25 checks passed |
+
+Earlier releases reported 4,891 lines from the same tool - that was `sakura-perf_defconfig`, the
+file `kernel/Makefile` had hardcoded. The kernel payload also changed size (11,805,886 -> 11,805,030
+bytes), which is the first release whose boot image differs from the v0.1.2 one for a real reason.
 (`v0.1.3-beta`) now publish as pre-releases and do not take GitHub's "Latest" marker.
 
 Still open, and not fixed by a config option:
