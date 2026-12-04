@@ -152,12 +152,21 @@ echo "==> Building kernel + boot image"
 "$BUILD_TOOLS_DIR/build.sh" -b "$BUILD_DIR" "$@"
 printf '%s\n' "$WANTED_TOOLCHAIN" > "$TOOLCHAIN_STAMP"
 
-# 6. Check the kernel that was just built, not the defconfig we hoped it would use. The
-#    config is read back out of the compiled image with the kernel's own extract-ikconfig,
-#    so a boot image without devtmpfs/overlayfs/namespaces can never reach a release again.
+# 6. Check the kernel that was just built, not the defconfig we hoped it would use.
+#    include/generated/autoconf.h is what every translation unit compiled with, so it is the
+#    authoritative check; the config embedded in the image is reported next to it so a
+#    discrepancy between the two is visible in the log instead of being guessed at.
 if [ -f "$KERNEL_IMAGE" ]; then
-    echo "==> Verifying the built kernel config"
-    "$ROOT/scripts/verify-kernel-config.sh" "$KERNEL_IMAGE" "$BUILD_DIR/downloads/$KERNEL_DIR_NAME"
+    echo "==> Kernel config seen by the compiler"
+    grep -E '^CONFIG_DEVTMPFS=|^# CONFIG_DEVTMPFS|^CONFIG_OVERLAY_FS=|^# CONFIG_OVERLAY_FS|^CONFIG_USER_NS=|^# CONFIG_USER_NS' \
+        "$KERNEL_OBJ_DIR/.config" | sed 's/^/    .config: /' || true
+    grep -E 'CONFIG_DEVTMPFS |CONFIG_OVERLAY_FS |CONFIG_USER_NS ' \
+        "$KERNEL_OBJ_DIR/include/generated/autoconf.h" | sed 's/^/    autoconf.h: /' || true
+    "$ROOT/scripts/verify-kernel-config.sh" "$KERNEL_OBJ_DIR/include/generated/autoconf.h" \
+        || { echo "==> The kernel that was compiled does not support Ubuntu Touch; refusing to package it" >&2; exit 1; }
+    echo "==> Kernel config embedded in $(basename "$KERNEL_IMAGE")"
+    "$ROOT/scripts/verify-kernel-config.sh" "$KERNEL_IMAGE" "$BUILD_DIR/downloads/$KERNEL_DIR_NAME" \
+        || echo "==> WARNING: the embedded config disagrees with autoconf.h (see above)" >&2
 else
     echo "==> $KERNEL_IMAGE not built (clone-only run?), skipping the kernel config check"
 fi

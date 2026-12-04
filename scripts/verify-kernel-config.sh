@@ -34,9 +34,16 @@ fi
 WORK="$(mktemp)"
 trap 'rm -f "$WORK"' EXIT
 
-# A plain kernel .config starts with "# Automatically generated file" and holds
-# CONFIG_* assignments; a compiled Image holds them only inside a gzipped ikconfig blob.
-if grep -qE '^CONFIG_[A-Za-z0-9_]+=' "$TARGET" 2>/dev/null || \
+# Three accepted inputs:
+#   *.config / .config       CONFIG_FOO=y assignments
+#   include/generated/autoconf.h   #define CONFIG_FOO 1 - what every translation unit
+#                             actually compiled with, so this is the authoritative one
+#   a kernel image           config only inside a gzipped ikconfig blob
+if grep -qE '^#define CONFIG_[A-Za-z0-9_]+' "$TARGET" 2>/dev/null; then
+    # Translate the preprocessor header back into .config spelling.
+    sed -n 's/^#define \(CONFIG_[A-Za-z0-9_]*\) 1$/\1=y/p' "$TARGET" > "$WORK"
+    sed -n 's/^#define \(CONFIG_[A-Za-z0-9_]*\) "\(.*\)"$/\1="\2"/p' "$TARGET" >> "$WORK"
+elif grep -qE '^CONFIG_[A-Za-z0-9_]+=' "$TARGET" 2>/dev/null || \
    head -n 3 "$TARGET" | grep -q 'Automatically generated file'; then
     cp -f "$TARGET" "$WORK"
 else

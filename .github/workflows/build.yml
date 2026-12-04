@@ -88,8 +88,7 @@ jobs:
       - name: Verify the kernel really carries the Halium options
         run: >
           ./scripts/verify-kernel-config.sh
-          workdir/downloads/KERNEL_OBJ/arch/arm64/boot/Image.gz-dtb
-          workdir/downloads/kernel_xiaomi_msm8953
+          workdir/downloads/KERNEL_OBJ/include/generated/autoconf.h
 
       - name: Fetch Ubuntu Touch rootfs and Halium 10 GSI
         run: ./scripts/fetch-prebuilts.sh
