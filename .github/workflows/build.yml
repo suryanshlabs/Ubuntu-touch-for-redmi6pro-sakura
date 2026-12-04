@@ -59,7 +59,12 @@ jobs:
       - name: Cache build-tools downloads (clang, gcc, kernel, mkbootimg)
         uses: actions/cache@v4
         with:
-          path: workdir/downloads
+          # The kernel object directory is deliberately not cached: build.sh rebuilds the
+          # kernel from scratch so the boot image can never be linked from objects built
+          # with an older config (docs/PORTING_LOG.md, v0.1.3).
+          path: |
+            workdir/downloads
+            !workdir/downloads/KERNEL_OBJ
           key: downloads-${{ hashFiles('deviceinfo', 'device/halium.config') }}
           restore-keys: |
             downloads-

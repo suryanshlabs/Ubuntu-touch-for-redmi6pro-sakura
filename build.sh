@@ -122,17 +122,16 @@ echo "==> Preparing kernel sources (clone-only pass)"
 # 2. merge the Halium kernel config fragment into the device defconfig.
 "$ROOT/scripts/prepare-kernel-config.sh" "$BUILD_DIR"
 
-# 3. Refuse to reuse a kernel object directory whose .config is not the one this port
-#    needs. CI caches workdir/downloads between runs; `make <defconfig>` rewrites .config
-#    from the defconfig, but when the regenerated config equals the cached one make has
-#    nothing to rebuild, and a stale .config from an earlier run is then frozen into every
-#    later boot image. That is exactly how v0.1.0 - v0.1.2 shipped a stock LineageOS
-#    kernel (docs/PORTING_LOG.md, v0.1.3).
-if [ -f "$KERNEL_OBJ_DIR/.config" ]; then
-    if ! "$ROOT/scripts/verify-kernel-config.sh" "$KERNEL_OBJ_DIR/.config" >/dev/null 2>&1; then
-        echo "==> Cached kernel .config is missing Halium options; discarding KERNEL_OBJ"
-        rm -rf "$KERNEL_OBJ_DIR"
-    fi
+# 3. Build the kernel from scratch, every time. CI caches workdir/downloads between runs,
+#    so a KERNEL_OBJ with pre-built objects and a stale .config/auto.conf survives; make
+#    then finds nothing to do and the old objects - compiled with the stock LineageOS
+#    config - are linked into the new boot image. That is how v0.1.0 - v0.1.2 shipped a
+#    kernel without devtmpfs (docs/PORTING_LOG.md, v0.1.3), and it survived a correct
+#    .config because the object directory was newer than the config. A full kernel build
+#    costs a few minutes and removes the whole class of problem.
+if [ -d "$KERNEL_OBJ_DIR" ]; then
+    echo "==> Removing $KERNEL_OBJ_DIR so the kernel is compiled with this run's config"
+    rm -rf "$KERNEL_OBJ_DIR"
 fi
 
 # 4. Refuse to reuse objects from a different compiler. The kernel object directory is
