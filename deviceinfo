@@ -62,9 +62,13 @@ deviceinfo_kernel_image_name="Image.gz-dtb"
 # (BOARD_KERNEL_CMDLINE) plus the two Halium additions:
 #   console=tty0                  - mandatory for the Ubuntu Touch rootfs
 #   androidboot.selinux=permissive - bring-up only, drop it once SELinux is solved
+# The early console driver is msm_serial_dm (drivers/tty/serial/msm_serial.c declares
+# OF_EARLYCON_DECLARE(msm_serial_dm, "qcom,msm-uartdm", ...)); the previous
+# "earlycon=msm_hsl_uart,0x78af000" named a driver that does not exist in this tree, so the
+# option was silently dead and a UART never showed anything before console=tty0 took over.
 # systempart is intentionally NOT set: this port boots the rootfs from /data/rootfs.img
-# (dual-boot install, see docs/INSTALL_ME.md).
-deviceinfo_kernel_cmdline="androidboot.hardware=qcom msm_rtb.filter=0x237 ehci-hcd.park=3 lpm_levels.sleep_disabled=1 androidboot.bootdevice=7824900.sdhci earlycon=msm_hsl_uart,0x78af000 androidboot.usbconfigfs=true loop.max_part=16 console=tty0 androidboot.selinux=permissive"
+# (single-boot install, see docs/INSTALL_ME.md).
+deviceinfo_kernel_cmdline="androidboot.hardware=qcom msm_rtb.filter=0x237 ehci-hcd.park=3 lpm_levels.sleep_disabled=1 androidboot.bootdevice=7824900.sdhci earlycon=msm_serial_dm,0x78af000 androidboot.usbconfigfs=true loop.max_part=16 console=tty0 androidboot.selinux=permissive"
 
 ##########
 # Boot image

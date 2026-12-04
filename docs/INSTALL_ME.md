@@ -92,6 +92,20 @@ adb shell dmesg | tail -50
 
 * If `adb devices` shows nothing, the kernel did not reach the initramfs — see below.
 
+### Reading the kernel log when nothing comes up
+
+This kernel has `CONFIG_PSTORE=y`, `CONFIG_PSTORE_RAM=y` and `CONFIG_PSTORE_CONSOLE=y`, so a
+panic or a hang after the console is up is kept in RAM. Pull it from recovery after the failed
+boot, before wiping anything:
+
+```bash
+adb shell ls /sys/fs/pstore/            # console-ramoops / pmsg-ramoops
+adb shell cat /sys/fs/pstore/console-ramoops
+```
+
+Without a ramoops device tree node the directory stays empty; then the only evidence is
+whether the phone enumerates over USB at all.
+
 ## 6. Rollback to Android
 
 The installer keeps Android's boot image:
@@ -120,7 +134,8 @@ adb shell rm -f /data/rootfs.img /data/android-rootfs.img /data/sakura-ubuntu-to
 | *"Not enough free space"* | `/data` has less than ~6 GB free; delete files or build a smaller rootfs (`ROOTFS_SIZE=3G`) |
 | Any other abort message | the message quotes the real error, and `/sdcard/sakura-ut-install.log` holds the whole log up to the failure |
 | Installer aborts with *"boot.img is N bytes but the boot partition is only M bytes"* | the boot image is genuinely larger than this phone's boot partition; do not force it — use a release whose `partitions/boot.img` is smaller than M |
-| Boot loop at the Xiaomi logo | wrong boot header version or offsets; rebuild with `deviceinfo_bootimg_header_version="1"` (or `"2"`) and try again |
+| Stuck on the Xiaomi logo, no USB device at all | the kernel never reached the initramfs. Check the kernel config first: `unzip -p sakura-ut*.zip partitions/boot.img`, then confirm it was built with `CONFIG_DEVTMPFS=y` (releases up to v0.1.2 were not, see `docs/PORTING_LOG.md`). Also try `cat /sys/fs/pstore/console-ramoops` from recovery |
+| `adb` works, then the phone reboots by itself | the initramfs mounted `/data` but could not find or mount `/data/rootfs.img`; reflash the zip and check `/sdcard/sakura-ut-install.log` |
 | Boot loop after the logo, then recovery | rootfs image missing/corrupt: check `/data/rootfs.img` exists and is ~3 GB |
 | Black screen, `adb` works, no UI | Mir/Adreno problem — check `adb shell systemctl status lomiri` and `journalctl -b` |
 | Wi-Fi/modem dead, everything else fine | the Halium GSI is not matching the Android 10 vendor blobs; reflash the Android 10 base and the GSI |

@@ -3,9 +3,11 @@
 A community Ubuntu Touch 24.04 (Halium 10) port for the **Xiaomi Redmi 6 Pro — codename
 `sakura`**, delivered as an **OrangeFox / TWRP flashable zip**.
 
-> **Status: WIP / Planning.** This repository contains a complete build pipeline, but the
-> port has not been compiled or flashed on hardware yet. The status stays WIP until a build
-> in GitHub Actions succeeds *and* that zip boots on a phone. See
+> **Status: builds and flashes, does not boot yet.** Releases up to v0.1.2 installed but
+> stopped on the Xiaomi MI logo: their boot image carried a kernel compiled from the stock
+> LineageOS defconfig, without devtmpfs, overlayfs, user namespaces, cgroups, veth or SysV
+> IPC. v0.1.3-beta enables those options and now *fails the build* if the compiled kernel is
+> missing any of them. The port stays WIP until a zip boots on a phone; see
 > [docs/PORTING_LOG.md](docs/PORTING_LOG.md) for exactly what is verified and what is not.
 
 ---
@@ -79,7 +81,7 @@ go back to Android. Full step-by-step instructions, including rollback:
 
 ## Hardware status
 
-Nothing has been booted yet, so this table is a **plan**, not a result:
+No build has reached userspace yet, so this table is a **plan**, not a result:
 
 | Feature | Status |
 | --- | --- |

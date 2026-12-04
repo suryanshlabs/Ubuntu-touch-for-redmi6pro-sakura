@@ -35,6 +35,13 @@ BUILD_TOOLS_BRANCH="${BUILD_TOOLS_BRANCH:-main}"
 BUILD_DIR="${BUILD_DIR:-$ROOT/workdir}"
 KERNEL_GCC="${KERNEL_GCC:-0}"
 
+# shellcheck source=/dev/null
+. "$ROOT/deviceinfo"
+KERNEL_DIR_NAME="$(basename "${deviceinfo_kernel_source}")"
+KERNEL_DIR_NAME="${KERNEL_DIR_NAME%.git}"
+KERNEL_OBJ_DIR="$BUILD_DIR/downloads/KERNEL_OBJ"
+KERNEL_IMAGE="$KERNEL_OBJ_DIR/arch/arm64/boot/${deviceinfo_kernel_image_name}"
+
 if [ ! -f "$BUILD_TOOLS_DIR/build.sh" ]; then
     echo "==> Cloning halium-generic-adaptation-build-tools ($BUILD_TOOLS_BRANCH)"
     rm -rf "$BUILD_TOOLS_DIR"
@@ -62,10 +69,22 @@ echo "==> Preparing kernel sources (clone-only pass)"
 # 2. merge the Halium kernel config fragment into the device defconfig.
 "$ROOT/scripts/prepare-kernel-config.sh" "$BUILD_DIR"
 
-# 3. Refuse to reuse objects from a different compiler. The kernel object directory is
+# 3. Refuse to reuse a kernel object directory whose .config is not the one this port
+#    needs. CI caches workdir/downloads between runs; `make <defconfig>` rewrites .config
+#    from the defconfig, but when the regenerated config equals the cached one make has
+#    nothing to rebuild, and a stale .config from an earlier run is then frozen into every
+#    later boot image. That is exactly how v0.1.0 - v0.1.2 shipped a stock LineageOS
+#    kernel (docs/PORTING_LOG.md, v0.1.3).
+if [ -f "$KERNEL_OBJ_DIR/.config" ]; then
+    if ! "$ROOT/scripts/verify-kernel-config.sh" "$KERNEL_OBJ_DIR/.config" >/dev/null 2>&1; then
+        echo "==> Cached kernel .config is missing Halium options; discarding KERNEL_OBJ"
+        rm -rf "$KERNEL_OBJ_DIR"
+    fi
+fi
+
+# 4. Refuse to reuse objects from a different compiler. The kernel object directory is
 #    cached between CI runs, and objects built by clang and by GCC cannot be mixed; the
 #    compiler is not a make dependency, so nothing else would notice the change.
-KERNEL_OBJ_DIR="$BUILD_DIR/downloads/KERNEL_OBJ"
 TOOLCHAIN_STAMP="$BUILD_DIR/downloads/.sakura-toolchain"
 WANTED_TOOLCHAIN=clang
 if grep -q '^deviceinfo_kernel_clang_compile="\(false\|0\)"' "$ROOT/deviceinfo"; then
@@ -76,10 +95,20 @@ if [ -d "$KERNEL_OBJ_DIR" ] && [ "$(cat "$TOOLCHAIN_STAMP" 2>/dev/null)" != "$WA
     rm -rf "$KERNEL_OBJ_DIR"
 fi
 
-# 4. real build.
+# 5. real build.
 echo "==> Building kernel + boot image"
 "$BUILD_TOOLS_DIR/build.sh" -b "$BUILD_DIR" "$@"
 printf '%s\n' "$WANTED_TOOLCHAIN" > "$TOOLCHAIN_STAMP"
+
+# 6. Check the kernel that was just built, not the defconfig we hoped it would use. The
+#    config is read back out of the compiled image with the kernel's own extract-ikconfig,
+#    so a boot image without devtmpfs/overlayfs/namespaces can never reach a release again.
+if [ -f "$KERNEL_IMAGE" ]; then
+    echo "==> Verifying the built kernel config"
+    "$ROOT/scripts/verify-kernel-config.sh" "$KERNEL_IMAGE" "$BUILD_DIR/downloads/$KERNEL_DIR_NAME"
+else
+    echo "==> $KERNEL_IMAGE not built (clone-only run?), skipping the kernel config check"
+fi
 
 mkdir -p "$ROOT/out"
 if [ -f "$BUILD_DIR/tmp/partitions/boot.img" ]; then

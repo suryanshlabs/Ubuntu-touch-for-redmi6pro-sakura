@@ -409,3 +409,84 @@ checked). Contents unchanged apart from the installer: `partitions/boot.img` 15,
 `images/rootfs.img.gz` 974,566,137, `images/android-rootfs.img` 537,280,512,
 `META-INF/sakura/build.prop` with `version=0.1.2`, `rootfs_bytes=4294967296`,
 `android_rootfs_bytes=537280512`.
+
+---
+
+### v0.1.3 - the kernel every release has shipped was a stock LineageOS build
+
+Third hardware test (v0.1.2 zip): the installer ran, the phone rebooted and stopped on the
+Xiaomi MI logo. Ubuntu Touch never appeared, no boot log was captured, and no `adb`/RNDIS
+interface came up - which places the failure before the initramfs could start.
+
+**[bug] The boot image carries a kernel without a single Halium option.** The kernel inside
+`partitions/boot.img` has `CONFIG_IKCONFIG=y`, so its own config can be read back out of the
+released image (`scripts/extract-ikconfig` on the decompressed payload). It matches the
+untouched `arch/arm64/configs/sakura_defconfig` exactly:
+
+| Option | `device/halium.config` | released kernel | stock defconfig |
+| --- | --- | --- | --- |
+| `CONFIG_DEVTMPFS` | `y` | **not set** | not set |
+| `CONFIG_DEVTMPFS_MOUNT` | `y` | **absent** | absent |
+| `CONFIG_OVERLAY_FS` | `y` | **not set** | not set |
+| `CONFIG_USER_NS` | `y` | **not set** | not set |
+| `CONFIG_MEMCG` | `y` | **not set** | not set |
+| `CONFIG_CGROUP_DEVICE` | `y` | **not set** | not set |
+| `CONFIG_VETH` | `y` | **not set** | not set |
+| `CONFIG_SYSVIPC` | `y` | **not set** | not set |
+| `CONFIG_IPC_NS` | `y` | **absent** (needs SYSVIPC) | absent |
+
+Every option where the stock defconfig does have a value matches the stock value, so the
+appended fragment was not in the defconfig the compiler read. It is not one bad build:
+
+* all releases share **one** kernel: v0.1.2's payload is 11,805,875 bytes and the first
+  published build (`continuous-build`, commit `baaaf94`, run 45884507357 - the 579 s compile)
+  is byte-identical, with the same config, including the same appended DTB;
+* the kernel's own parser (`scripts/kconfig/confdata.c`, `conf_read_simple`) lets a later
+  assignment override an earlier one ("override: reassigning to symbol X"), so the fragment
+  *would* have won had it been present when `make sakura_defconfig` ran;
+* after that first compile, every "Build kernel and Halium boot image" step takes 23-24 s
+  (v0.1.2: 24 s). `make` therefore found a fully populated cached `KERNEL_OBJ` whose
+  `.config` already equalled the defconfig, and recompiled nothing. The cache key is
+  `hashFiles('deviceinfo', 'device/halium.config')`, so a fragment that never changed its key
+  kept the stale object directory alive across every release.
+
+Why that produces exactly this symptom:
+
+* **no devtmpfs**: the Ubuntu initramfs mounts devtmpfs on `/dev` and runs udev before
+  anything else; without it `/init` cannot open `/dev/console`, the initramfs dies and the
+  kernel panics with no framebuffer console to show it - the phone sits on the MI logo;
+* **no overlayfs, no user namespaces, no cgroups/MEMCG/CGROUP_DEVICE, no veth, no SysV IPC**:
+  even a kernel that reached userspace could not mount the read-only Ubuntu rootfs through its
+  overlay, and could not start the LXC Android container that libhybris/Lomiri needs.
+
+**[fixed]** `scripts/prepare-kernel-config.sh` no longer relies on Kconfig ordering: it
+removes every earlier assignment of a symbol the fragment sets (both `CONFIG_X=...` and
+`# CONFIG_X is not set`), appends the fragment, and then asserts that each symbol is assigned
+exactly once, with the fragment's value - and fails the build otherwise.
+
+**[added]** `scripts/verify-kernel-config.sh` reads the config back **out of the compiled
+kernel** (or a `.config`) and checks the 25 options above, failing with the list of what is
+missing. `build.sh` runs it after the build, and the workflow runs it as its own step, so a
+kernel without devtmpfs/overlayfs/namespaces can never reach a release again. Tested against
+the config of the v0.1.2 kernel: 11 options missing, exit 1; against a correctly configured
+kernel: 25/25, exit 0.
+
+**[fixed]** `build.sh` also discards a cached `KERNEL_OBJ` whose `.config` fails that check,
+so the stale-config situation cannot silently repeat even before the post-build check runs.
+
+**[fixed]** `deviceinfo_kernel_cmdline` used `earlycon=msm_hsl_uart,0x78af000`, a driver that
+does not exist in this tree (`drivers/tty/serial/msm_serial.c` declares
+`OF_EARLYCON_DECLARE(msm_serial_dm, "qcom,msm-uartdm", ...)`), so the option was silently
+dead. It is now `earlycon=msm_serial_dm,0x78af000`.
+
+**[fixed]** The workflow marked any `v*` tag as a stable release. Tags with a suffix
+(`v0.1.3-beta`) now publish as pre-releases and do not take GitHub's "Latest" marker.
+
+Still open, and not fixed by a config option:
+
+* `/data` must be ext4 and unencrypted - the Halium 10 initramfs cannot open an FBE volume;
+* the **vendor** partition must carry Android 10 blobs. The test phone runs EvolutionX
+  (Android 15); if its vendor partition is not the Android 10 one, the Halium 10 GSI cannot
+  link against the vendor HALs even with a correct kernel. Check before the next flash:
+  `adb shell getprop ro.vendor.build.version.release` (expect `10`).
+* nothing here has been booted on hardware yet.

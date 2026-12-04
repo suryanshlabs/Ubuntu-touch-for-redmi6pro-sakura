@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+#
+# Assert that a kernel config really contains the options a Halium 10 / Ubuntu Touch
+# userspace needs, and fail loudly when it does not.
+#
+# Why this exists: releases v0.1.0 - v0.1.2 shipped a boot image built from the stock
+# LineageOS defconfig. The build "succeeded", the zip installed, and the phone never got
+# past the MI logo, because the kernel had no devtmpfs (the initramfs cannot start), no
+# overlayfs (Ubuntu Touch mounts its root read-only through it), no user namespaces,
+# cgroups or veth (the Android container cannot come up) and no SysV IPC. See
+# docs/PORTING_LOG.md, "v0.1.3".
+#
+# A *.config file is looked up directly; anything else is treated as a kernel image
+# (Image or Image.gz-dtb) and its embedded config is extracted with the kernel tree's own
+# scripts/extract-ikconfig.
+#
+# Usage:
+#   scripts/verify-kernel-config.sh <config-or-image> [kernel source dir]
+#
+set -uo pipefail
+
+KERNEL_DIR="${2:-workdir/downloads/kernel_xiaomi_msm8953}"
+TARGET="${1:-}"
+
+if [ -z "$TARGET" ]; then
+    echo "usage: $0 <config-or-image> [kernel source dir]" >&2
+    exit 2
+fi
+if [ ! -f "$TARGET" ]; then
+    echo "verify-kernel-config: $TARGET does not exist" >&2
+    exit 2
+fi
+
+WORK="$(mktemp)"
+trap 'rm -f "$WORK"' EXIT
+
+# A plain kernel .config starts with "# Automatically generated file" and holds
+# CONFIG_* assignments; a compiled Image holds them only inside a gzipped ikconfig blob.
+if grep -qE '^CONFIG_[A-Za-z0-9_]+=' "$TARGET" 2>/dev/null || \
+   head -n 3 "$TARGET" | grep -q 'Automatically generated file'; then
+    cp -f "$TARGET" "$WORK"
+else
+    if [ ! -f "$KERNEL_DIR/scripts/extract-ikconfig" ]; then
+        echo "verify-kernel-config: missing $KERNEL_DIR/scripts/extract-ikconfig" >&2
+        exit 2
+    fi
+    if ! bash "$KERNEL_DIR/scripts/extract-ikconfig" "$TARGET" > "$WORK" 2>/dev/null \
+       || [ ! -s "$WORK" ]; then
+        echo "verify-kernel-config: no embedded config in $TARGET" >&2
+        echo "  (CONFIG_IKCONFIG is disabled, or the image is not a kernel)" >&2
+        exit 1
+    fi
+fi
+
+# Every option here has a reason; the first group is what the Halium initramfs and the
+# Ubuntu Touch root filesystem need before userspace can exist at all.
+REQUIRED=(
+    CONFIG_DEVTMPFS=y
+    CONFIG_DEVTMPFS_MOUNT=y
+    CONFIG_TMPFS=y
+    CONFIG_TMPFS_XATTR=y
+    CONFIG_EXT4_FS=y
+    CONFIG_EXT4_FS_SECURITY=y
+    CONFIG_BLK_DEV_LOOP=y
+    CONFIG_CONFIGFS_FS=y
+    CONFIG_OVERLAY_FS=y
+    CONFIG_NAMESPACES=y
+    CONFIG_UTS_NS=y
+    CONFIG_PID_NS=y
+    CONFIG_IPC_NS=y
+    CONFIG_NET_NS=y
+    CONFIG_USER_NS=y
+    CONFIG_SYSVIPC=y
+    CONFIG_CGROUPS=y
+    CONFIG_CGROUP_DEVICE=y
+    CONFIG_MEMCG=y
+    CONFIG_VETH=y
+    CONFIG_ANDROID=y
+    CONFIG_ANDROID_BINDER_IPC=y
+    CONFIG_ASHMEM=y
+    CONFIG_SECURITY_SELINUX=y
+)
+
+# Binder devices the libhybris/Android side expects (order-insensitive check).
+REQUIRED_BINDER_DEVICES="binder,hwbinder,vndbinder"
+
+MISSING=0
+for opt in "${REQUIRED[@]}"; do
+    if grep -qxF "$opt" "$WORK"; then
+        printf '  ok      %s\n' "$opt"
+    else
+        printf '  MISSING %s\n' "$opt"
+        MISSING=$((MISSING + 1))
+    fi
+done
+
+BINDER_LINE="$(grep -E '^CONFIG_ANDROID_BINDER_DEVICES=' "$WORK" | tail -n1)"
+BINDER_OK=1
+IFS=',' read -r -a _want <<< "$REQUIRED_BINDER_DEVICES"
+for dev in "${_want[@]}"; do
+    case "$BINDER_LINE" in
+        *"$dev"*) ;;
+        *) BINDER_OK=0 ;;
+    esac
+done
+if [ "$BINDER_OK" = "1" ]; then
+    printf '  ok      %s\n' "$BINDER_LINE"
+else
+    printf '  MISSING CONFIG_ANDROID_BINDER_DEVICES must contain %s (found: %s)\n' \
+        "$REQUIRED_BINDER_DEVICES" "${BINDER_LINE:-<unset>}"
+    MISSING=$((MISSING + 1))
+fi
+
+echo
+if [ "$MISSING" -ne 0 ]; then
+    echo "verify-kernel-config: $MISSING required option(s) missing from $TARGET" >&2
+    echo "  this kernel cannot boot Ubuntu Touch; refusing to package it" >&2
+    exit 1
+fi
+echo "verify-kernel-config: all $((${#REQUIRED[@]} + 1)) checks passed for $TARGET"
