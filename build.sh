@@ -164,6 +164,13 @@ if [ -f "$KERNEL_IMAGE" ]; then
         "$KERNEL_OBJ_DIR/include/generated/autoconf.h" | sed 's/^/    autoconf.h: /' || true
     "$ROOT/scripts/verify-kernel-config.sh" "$KERNEL_OBJ_DIR/include/generated/autoconf.h" \
         || { echo "==> The kernel that was compiled does not support Ubuntu Touch; refusing to package it" >&2; exit 1; }
+    echo "==> Kernel build provenance"
+    ls -l --time-style=full-iso "$KERNEL_OBJ_DIR/vmlinux" "$KERNEL_OBJ_DIR/.config" \
+        "$KERNEL_OBJ_DIR/include/config/auto.conf" "$KERNEL_OBJ_DIR/include/generated/autoconf.h" \
+        "$KERNEL_IMAGE" 2>&1 | sed 's/^/    /'
+    echo "    auto.conf DEVTMPFS: $(grep -c '^CONFIG_DEVTMPFS=y' "$KERNEL_OBJ_DIR/include/config/auto.conf" 2>/dev/null || true)"
+    echo "    vmlinux devtmpfs_init symbols: $(readelf -sW "$KERNEL_OBJ_DIR/vmlinux" 2>/dev/null | grep -c devtmpfs_init || true)"
+    echo "    vmlinux ovl_fill_super symbols: $(readelf -sW "$KERNEL_OBJ_DIR/vmlinux" 2>/dev/null | grep -c ovl_fill_super || true)"
     echo "==> Kernel config embedded in $(basename "$KERNEL_IMAGE")"
     "$ROOT/scripts/verify-kernel-config.sh" "$KERNEL_IMAGE" "$BUILD_DIR/downloads/$KERNEL_DIR_NAME" \
         || echo "==> WARNING: the embedded config disagrees with autoconf.h (see above)" >&2
