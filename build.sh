@@ -55,9 +55,22 @@ fi
 # fragment is folded into the generated .config that the compile actually reads.
 # Idempotent: the marker keeps a second run from inserting it twice.
 patch_build_tools() {
-    local f="$BUILD_TOOLS_DIR/build/build-kernel.sh"
-    [ -f "$f" ] || return 0
+    # The tools repository keeps build-kernel.sh at its root; older layouts had it in a
+    # build/ subdirectory. A wrong path here used to skip the patch silently, so a missing
+    # file is an error now.
+    local f=""
+    for candidate in "$BUILD_TOOLS_DIR/build-kernel.sh" "$BUILD_TOOLS_DIR/build/build-kernel.sh"; do
+        if [ -f "$candidate" ]; then
+            f="$candidate"
+            break
+        fi
+    done
+    if [ -z "$f" ]; then
+        echo "build.sh: cannot find build-kernel.sh in $BUILD_TOOLS_DIR" >&2
+        exit 1
+    fi
     if grep -q "sakura-merge-kernel-config" "$f"; then
+        echo "==> $f already carries the Halium config merge"
         return 0
     fi
     python3 - "$f" <<'PY'
@@ -76,6 +89,10 @@ line = (
 with open(path, "w") as fh:
     fh.write(src.replace(needle, needle + line, 1))
 PY
+    grep -q "sakura-merge-kernel-config" "$f" || {
+        echo "build.sh: patching $f did not insert the config merge" >&2
+        exit 1
+    }
     echo "==> Patched $f to merge the Halium config fragment after the defconfig step"
 }
 
