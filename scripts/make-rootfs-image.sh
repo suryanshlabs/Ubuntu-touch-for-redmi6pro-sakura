@@ -22,6 +22,42 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+# Validate that a populated rootfs tree contains the device tarball's overlay store at
+# the runtime paths UBports expects when deviceinfo_use_overlaystore=true.
+# Overlay store layout (build-tarball-mainline.sh, mode=overlaystore): system/ is moved
+# to system/opt/halium-overlay/, so after extraction (strip-components=1 system) the
+# rootfs must contain /opt/halium-overlay with kernel modules and device files.
+validate_overlaystore_rootfs() {
+    local root="$1"
+    local overlay="$root/opt/halium-overlay"
+    if [ ! -d "$overlay" ]; then
+        echo "make-rootfs-image: device tarball did not create $overlay (overlay store missing)" >&2
+        return 1
+    fi
+    if [ -z "$(ls -A "$overlay" 2>/dev/null)" ]; then
+        echo "make-rootfs-image: overlay store $overlay is empty" >&2
+        return 1
+    fi
+    # Kernel modules must be present for the device's kernel version.
+    local modules="$overlay/lib/modules"
+    if [ ! -d "$modules" ]; then
+        echo "make-rootfs-image: missing kernel modules directory $modules" >&2
+        return 1
+    fi
+    if [ -z "$(find "$modules" -type f -name '*.ko' -print -quit 2>/dev/null)" ] \
+       && [ -z "$(find "$modules" -mindepth 1 -maxdepth 1 -type d -print -quit 2>/dev/null)" ]; then
+        echo "make-rootfs-image: no kernel modules found under $modules" >&2
+        return 1
+    fi
+    # Device overlay content (vendor/system/usr) must be present.
+    if [ ! -d "$overlay/vendor" ] && [ ! -d "$overlay/system" ] && [ ! -d "$overlay/usr" ] && [ ! -d "$overlay/lib" ]; then
+        echo "make-rootfs-image: overlay store $overlay has no vendor/system/usr/lib content" >&2
+        return 1
+    fi
+    echo "    overlay store validated: $overlay ($(find "$overlay" -type f | wc -l) files)"
+    return 0
+}
+
 SIZE="${1:-${ROOTFS_SIZE:-4G}}"
 ROOTFS_TAR="${ROOTFS_TAR:-ota/ubuntu-touch-android9plus-rootfs-arm64.tar.gz}"
 OVERLAY="${OVERLAY:-device/overlay/system}"
@@ -71,12 +107,16 @@ if truncate -s "$SIZE" "$IMG" && mkfs.ext4 "${MKFS_OPTS[@]}" -E lazy_itable_init
         echo "==> Applying device overlay from $OVERLAY"
         cp -a "$OVERLAY/." "$MNT/"
     fi
-    if [ -s "$DEVICE_TAR" ]; then
-        echo "==> Integrating device tarball overlay store from $DEVICE_TAR"
-        tar -xJf "$DEVICE_TAR" -C "$MNT" --strip-components=1 system 2>/dev/null || true
-    else
-        echo "==> WARNING: device tarball $DEVICE_TAR not found; kernel modules/overlay store not integrated"
+    if [ ! -s "$DEVICE_TAR" ]; then
+        echo "make-rootfs-image: missing or empty device tarball $DEVICE_TAR (kernel modules/overlay store not integrated)" >&2
+        exit 1
     fi
+    echo "==> Integrating device tarball overlay store from $DEVICE_TAR"
+    if ! tar -xJf "$DEVICE_TAR" -C "$MNT" --strip-components=1 system; then
+        echo "make-rootfs-image: failed to extract device tarball $DEVICE_TAR" >&2
+        exit 1
+    fi
+    validate_overlaystore_rootfs "$MNT"
     sync
     umount "$MNT"
     rmdir "$MNT" 2>/dev/null || true
@@ -89,12 +129,16 @@ else
         echo "==> Applying device overlay from $OVERLAY"
         cp -a "$OVERLAY/." "$XDIR/"
     fi
-    if [ -s "$DEVICE_TAR" ]; then
-        echo "==> Integrating device tarball overlay store from $DEVICE_TAR"
-        tar -xJf "$DEVICE_TAR" -C "$XDIR" --strip-components=1 system 2>/dev/null || true
-    else
-        echo "==> WARNING: device tarball $DEVICE_TAR not found; kernel modules/overlay store not integrated"
+    if [ ! -s "$DEVICE_TAR" ]; then
+        echo "make-rootfs-image: missing or empty device tarball $DEVICE_TAR (kernel modules/overlay store not integrated)" >&2
+        exit 1
     fi
+    echo "==> Integrating device tarball overlay store from $DEVICE_TAR"
+    if ! tar -xJf "$DEVICE_TAR" -C "$XDIR" --strip-components=1 system; then
+        echo "make-rootfs-image: failed to extract device tarball $DEVICE_TAR" >&2
+        exit 1
+    fi
+    validate_overlaystore_rootfs "$XDIR"
     rm -f "$IMG"
     mkfs.ext4 "${MKFS_OPTS[@]}" -d "$XDIR" "$IMG" "$SIZE"
     rm -rf "$XDIR"

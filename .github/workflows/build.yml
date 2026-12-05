@@ -17,7 +17,7 @@ on:
       port_version:
         description: 'Port version embedded in the artifact name'
         required: false
-        default: '0.1.7'
+        default: '0.1.8'
       build_only:
         description: 'Build and upload artifacts without creating or updating any release'
         type: boolean
@@ -32,7 +32,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  PORT_VERSION: ${{ inputs.port_version || '0.1.7' }}
+  PORT_VERSION: ${{ inputs.port_version || '0.1.8' }}
 
 jobs:
   build:
@@ -151,19 +151,21 @@ jobs:
 
             Build commit: `${{ github.sha }}`
 
-            **Installer and log-capture fixes since v0.1.6-beta.** The images are the same;
-            the recovery installer and the pstore hook are not:
-            * the installer writes `/data/rootfs.img` and `/data/android-rootfs.img` first and
-              replaces the boot partition **last**, so any failure up to that point leaves
-              Android booting normally;
-            * a failed or short backup of the current boot image now **aborts** the install
-              (v0.1.6 printed a warning and continued);
+            **Changes since v0.1.7-beta.**
+            * the device tarball (`device_sakura.tar.xz`) is now integrated into `rootfs.img`
+              at build time, so the rootfs carries the kernel modules and the UBports overlay
+              store at `/opt/halium-overlay` (the installer no longer needs to extract it);
+            * the installer now **preserves** a verified Android boot backup across repeat
+              installations and never overwrites `boot-stock.img` automatically; when the
+              current boot differs from stock it is saved separately as `boot-previous.img`;
+            * the device-tarball extraction in `make-rootfs-image.sh` is now strict and
+              validated against the overlay-store layout, failing the build if required
+              kernel modules or overlay files are missing or misplaced;
+            * the installer still writes `/data/rootfs.img` and `/data/android-rootfs.img`
+              first and replaces the boot partition **last**;
             * the boot partition is read back after writing, and a write that did not stick
               is reported as a failure instead of success;
-            * the pstore hook now mounts the pstore filesystem before reading it. v0.1.6's
-              hook did not, so `/sys/fs/pstore` was empty and `/data/pstore-logs` was never
-              written; captures are also kept in one `boot-N` directory per boot instead of
-              being overwritten by the next boot.
+            * the pstore hook mounts the pstore filesystem before reading it.
 
             **Download the `.zip` only.** The `.sha256` and `.buildinfo` next to it are for
             verification; no other file in this release is flashed.

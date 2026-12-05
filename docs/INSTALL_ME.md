@@ -107,12 +107,11 @@ This alone will **not** give you a working Ubuntu Touch: `/data/rootfs.img` and
 
 ## 5. What the zip contains
 
-The image sizes below are the audited ones; `boot.img`, `rootfs.img.gz`,
-`images/android-rootfs.img` and `device_sakura.tar.xz` are unchanged from the published
-v0.1.6-beta asset (`sakura-ut24.04-halium9-v0.1.6-20261205-9b074cc.zip`, 1,217,793,132
-bytes, sha256 `97de4eae7acdc2d89210c85d74713d7015a106d2d208024e86a96dab6196026a`). Only the
-installer script and the ramdisk hook change, so a new zip has a different hash but the
-same images.
+The image sizes below are the audited ones. `boot.img` and `images/android-rootfs.img` are
+unchanged from the published v0.1.6-beta asset, but `rootfs.img.gz` now differs: the device
+tarball (`device_sakura.tar.xz`) is integrated into the rootfs at build time, so the rootfs
+image carries the kernel modules and the UBports overlay store at `/opt/halium-overlay`.
+The installer itself does not extract the tarball at install time.
 
 | Entry in the zip | Bytes | Becomes / what it is |
 | --- | --- | --- |
@@ -120,7 +119,7 @@ same images.
 | `images/rootfs.img.gz` | 974,779,248 (stored) | `/data/rootfs.img`, exactly 4,294,967,296 bytes (4 GiB ext4 after gunzip) |
 | `images/android-rootfs.img` | 638,222,336 (deflated to 212,012,538) | `/data/android-rootfs.img`, Halium 9 (Android 9 / SDK 28) GSI, raw ext4 |
 | `META-INF/sakura/build.prop` | 515 | read for the space check, copied to `/data/sakura-ubuntu-touch-build.prop` |
-| `device_sakura.tar.xz` | 15,466,016 | device tarball; **nothing in this install path extracts it** |
+| `device_sakura.tar.xz` | 15,466,016 | device tarball; integrated into `rootfs.img` at build time (overlay store at `/opt/halium-overlay`) |
 | `META-INF/com/google/android/update-binary` | ~13 KB | the installer |
 
 Sanity-check a download before flashing:
@@ -183,10 +182,12 @@ or from OrangeFox: *Install image -> boot-stock.img -> Boot*.
 
 Two details that matter:
 
-* The backup is written only if `/sdcard/sakura-ut-backup/boot-stock.img` does not already
-  exist, so re-running the zip never overwrites a good Android backup with Halium's boot
-  image. If you re-install over an existing install, that first backup is still the Android
-  one.
+* A verified Android boot backup is preserved across repeat installations: if
+  `/sdcard/sakura-ut-backup/boot-stock.img` already exists and is a valid Android boot
+  image, it is left untouched. When the currently installed boot image differs from it
+  (for example on a re-install over Ubuntu Touch), a separate verified copy is saved as
+  `/sdcard/sakura-ut-backup/boot-previous.img`. The original stock backup is never
+  destroyed automatically.
 * The backup is a dump of the whole `boot` partition (partition size, not the 16,140,288-byte
   Halium image), so it restores exactly what was there.
 * The backup is now a hard requirement: if the dump fails, or the resulting file is not the

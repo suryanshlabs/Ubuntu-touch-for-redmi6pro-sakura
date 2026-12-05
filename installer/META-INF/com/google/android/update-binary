@@ -257,30 +257,68 @@ fi
 BACKUP="$BACKUP_DIR/boot-stock.img"
 mkdir -p "$BACKUP_DIR" 2>/dev/null || die "Cannot create $BACKUP_DIR"
 
-# Always take a FRESH backup: a stale copy from a previous install would be restored
-# instead of the real Android boot image. The backup is verified byte-for-byte against the
-# partition before anything is overwritten.
-rm -f "$BACKUP" 2>/dev/null || true
-ui_print "[*] Backing up the current boot image to $BACKUP (fresh copy)"
-if ! dd if="$BOOT_PART" of="$BACKUP" bs=1M 2>"$ERR"; then
-    rm -f "$BACKUP" 2>/dev/null || true
-    die "Could not back up the boot partition: $(tail -n 1 "$ERR" 2>/dev/null). Nothing was written to boot."
-fi
-# The backup must reach the disk before the partition is overwritten.
-sync
-BACKUP_BYTES="$(wc -c < "$BACKUP")"
-if [ "$BOOT_PART_BYTES" -gt 0 ] && [ "$BACKUP_BYTES" -ne "$BOOT_PART_BYTES" ]; then
-    rm -f "$BACKUP" 2>/dev/null || true
-    die "Boot backup is $BACKUP_BYTES bytes, expected $BOOT_PART_BYTES. Nothing was written to boot."
-fi
-# Byte-for-byte verification: a short or corrupted dump must abort the install.
-if [ "$BOOT_PART_BYTES" -gt 0 ]; then
-    if ! cmp -s "$BACKUP" "$BOOT_PART"; then
-        rm -f "$BACKUP" 2>/dev/null || true
-        die "Boot backup does not match the boot partition byte-for-byte. Nothing was written to boot."
+# Preserve the original verified Android boot backup across repeat installations: never
+# destroy the only recoverable stock Android boot image automatically. If a verified stock
+# backup already exists, keep it untouched and, when the currently installed boot image
+# differs from it (e.g. a previous Ubuntu Touch install), take a separate verified backup
+# of that current image so it can be restored too.
+STOCK_BACKUP_VALID=0
+if [ -s "$BACKUP" ]; then
+    EXISTING_MAGIC="$(dd if="$BACKUP" bs=8 count=1 2>/dev/null)"
+    EXISTING_BYTES="$(wc -c < "$BACKUP")"
+    if [ "$EXISTING_MAGIC" = "ANDROID!" ]; then
+        if [ "$BOOT_PART_BYTES" -le 0 ] || [ "$EXISTING_BYTES" -eq "$BOOT_PART_BYTES" ]; then
+            STOCK_BACKUP_VALID=1
+        fi
     fi
 fi
-ui_print "[*] Boot image backed up and verified ($BACKUP_BYTES bytes)"
+
+if [ "$STOCK_BACKUP_VALID" -eq 1 ]; then
+    ui_print "[*] Preserving existing verified Android boot backup at $BACKUP ($EXISTING_BYTES bytes)"
+    # If the current boot differs from the preserved stock image, back it up separately.
+    if [ "$BOOT_PART_BYTES" -gt 0 ] && ! cmp -s "$BACKUP" "$BOOT_PART"; then
+        PREV_BACKUP="$BACKUP_DIR/boot-previous.img"
+        ui_print "[*] Current boot differs from stock; backing it up to $PREV_BACKUP"
+        rm -f "$PREV_BACKUP" 2>/dev/null || true
+        if ! dd if="$BOOT_PART" of="$PREV_BACKUP" bs=1M 2>"$ERR"; then
+            rm -f "$PREV_BACKUP" 2>/dev/null || true
+            die "Could not back up the current boot partition: $(tail -n 1 "$ERR" 2>/dev/null). Nothing was written to boot."
+        fi
+        sync
+        PREV_BYTES="$(wc -c < "$PREV_BACKUP")"
+        if [ "$PREV_BYTES" -ne "$BOOT_PART_BYTES" ]; then
+            rm -f "$PREV_BACKUP" 2>/dev/null || true
+            die "Current-boot backup is $PREV_BYTES bytes, expected $BOOT_PART_BYTES. Nothing was written to boot."
+        fi
+        if ! cmp -s "$PREV_BACKUP" "$BOOT_PART"; then
+            rm -f "$PREV_BACKUP" 2>/dev/null || true
+            die "Current-boot backup does not match the boot partition byte-for-byte. Nothing was written to boot."
+        fi
+        ui_print "[*] Current boot image backed up and verified ($PREV_BYTES bytes)"
+    fi
+    BACKUP_BYTES="$EXISTING_BYTES"
+else
+    # No valid stock backup yet: take a fresh, verified one.
+    rm -f "$BACKUP" 2>/dev/null || true
+    ui_print "[*] Backing up the current boot image to $BACKUP (fresh copy)"
+    if ! dd if="$BOOT_PART" of="$BACKUP" bs=1M 2>"$ERR"; then
+        rm -f "$BACKUP" 2>/dev/null || true
+        die "Could not back up the boot partition: $(tail -n 1 "$ERR" 2>/dev/null). Nothing was written to boot."
+    fi
+    sync
+    BACKUP_BYTES="$(wc -c < "$BACKUP")"
+    if [ "$BOOT_PART_BYTES" -gt 0 ] && [ "$BACKUP_BYTES" -ne "$BOOT_PART_BYTES" ]; then
+        rm -f "$BACKUP" 2>/dev/null || true
+        die "Boot backup is $BACKUP_BYTES bytes, expected $BOOT_PART_BYTES. Nothing was written to boot."
+    fi
+    if [ "$BOOT_PART_BYTES" -gt 0 ]; then
+        if ! cmp -s "$BACKUP" "$BOOT_PART"; then
+            rm -f "$BACKUP" 2>/dev/null || true
+            die "Boot backup does not match the boot partition byte-for-byte. Nothing was written to boot."
+        fi
+    fi
+    ui_print "[*] Boot image backed up and verified ($BACKUP_BYTES bytes)"
+fi
 
 # ---------------------------------------------------------------- flash boot
 ui_print "[*] Flashing Halium boot image to $BOOT_PART"
