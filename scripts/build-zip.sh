@@ -6,11 +6,11 @@
 #   out/boot.img or workdir/tmp/partitions/boot.img   Halium boot image  (./build.sh)
 #   out/device_sakura.tar.xz                          device tarball     (./build.sh)
 #   out/rootfs.img.gz                                 UT rootfs image    (scripts/make-rootfs-image.sh)
-#   ota/halium_halium_arm64.tar.xz                    Halium 10 GSI      (scripts/fetch-prebuilts.sh)
+#   ota/halium9-system.img                            Halium 9 GSI       (scripts/fetch-prebuilts.sh)
 #   installer/META-INF/...                            installer logic
 #
 # Output:
-#   dist/sakura-ut24.04-halium10-v<ver>-<date>-<sha>.zip
+#   dist/sakura-ut24.04-halium9-v<ver>-<date>-<sha>.zip
 #   dist/....zip.sha256
 #   dist/....buildinfo
 #
@@ -22,14 +22,17 @@ cd "$ROOT"
 OUT_DIR="${OUT_DIR:-$ROOT/out}"
 WORKDIR="${WORKDIR:-$ROOT/workdir}"
 DIST_DIR="${DIST_DIR:-$ROOT/dist}"
-PORT_VERSION="${PORT_VERSION:-0.1.0}"
+PORT_VERSION="${PORT_VERSION:-0.1.7}"
 DEVICE="sakura"
 UT_RELEASE="ut24.04"
-HALIUM="halium10"
+HALIUM="halium9"
 
-# Must match the boot partition size in the Android device tree
-# (BOARD_BOOTIMAGE_PARTITION_SIZE := 67108864). The image is padded to this size so the
-# recovery can dd it straight onto the partition without leaving old bytes behind.
+# Upper bound from the Android device tree (BOARD_BOOTIMAGE_PARTITION_SIZE := 67108864).
+# The image is NOT padded up to it: on real sakura units the boot partition can be smaller
+# than the 64 MiB the device tree declares, and a 64 MiB write is then refused (or fails
+# with "No space left on device"), which is exactly what the first v0.1.0 release did.
+# The boot image itself is only ~15-25 MB and the bootloader reads it by the sizes in its
+# header, so trailing bytes left over from the previous image are harmless.
 BOOT_PARTITION_SIZE="${BOOT_PARTITION_SIZE:-67108864}"
 
 # GitHub refuses release assets larger than 2 GiB.
@@ -48,7 +51,7 @@ ZIP_NAME="${DEVICE}-${UT_RELEASE}-${HALIUM}-v${PORT_VERSION}-${BUILD_DATE}-${GIT
 TARGET="$DIST_DIR/$ZIP_NAME"
 
 ROOTFS_GZ="${ROOTFS_GZ:-$OUT_DIR/rootfs.img.gz}"
-GSI_TAR="${GSI_TAR:-$ROOT/ota/halium_halium_arm64.tar.xz}"
+GSI_IMG="${GSI_IMG:-$ROOT/ota/halium9-system.img}"
 DEVICE_TAR="${DEVICE_TAR:-$OUT_DIR/device_sakura.tar.xz}"
 
 fail() { echo "build-zip: $*" >&2; exit 1; }
@@ -62,7 +65,7 @@ if [ -z "$BOOT_IMG" ]; then
 fi
 [ -n "$BOOT_IMG" ] && [ -s "$BOOT_IMG" ] || fail "boot.img not found (run ./build.sh first)"
 [ -s "$ROOTFS_GZ" ] || fail "missing $ROOTFS_GZ (run scripts/make-rootfs-image.sh)"
-[ -s "$GSI_TAR" ]   || fail "missing $GSI_TAR (run scripts/fetch-prebuilts.sh)"
+[ -s "$GSI_IMG" ]   || fail "missing $GSI_IMG (run scripts/fetch-prebuilts.sh)"
 [ -s "$DEVICE_TAR" ] || fail "missing $DEVICE_TAR (run ./build.sh first)"
 
 STAGE="$(mktemp -d /tmp/sakura-zip.XXXXXX)"
@@ -79,31 +82,61 @@ cp -f "$ROOT/installer/META-INF/com/google/android/updater-script" \
 chmod 755 "$STAGE/META-INF/com/google/android/update-binary"
 
 cp -f "$BOOT_IMG" "$STAGE/partitions/boot.img"
+# Refuse to package a boot image the kernel cannot boot a Linux userspace with, or one that
+# lost the pstore hook on the way through make-bootimage.sh.
+python3 "$ROOT/scripts/verify-bootimg.py" "$STAGE/partitions/boot.img" \
+    || fail "boot.img failed verification (see the checks above); not packaging it"
 BOOT_BYTES="$(stat -c%s "$STAGE/partitions/boot.img")"
-if [ "$BOOT_BYTES" -lt "$BOOT_PARTITION_SIZE" ]; then
-    echo "==> Padding boot.img from $BOOT_BYTES to $BOOT_PARTITION_SIZE bytes (64 MiB partition)"
-    truncate -s "$BOOT_PARTITION_SIZE" "$STAGE/partitions/boot.img"
-elif [ "$BOOT_BYTES" -gt "$BOOT_PARTITION_SIZE" ]; then
-    fail "boot.img is $BOOT_BYTES bytes, larger than the ${BOOT_PARTITION_SIZE} byte partition"
+if [ "$BOOT_BYTES" -gt "$BOOT_PARTITION_SIZE" ]; then
+    fail "boot.img is $BOOT_BYTES bytes, larger than the ${BOOT_PARTITION_SIZE} byte boot partition"
 fi
+echo "==> boot.img: $BOOT_BYTES bytes, written unpadded (boot partition upper bound $BOOT_PARTITION_SIZE)"
 
-echo "==> Unpacking Halium 10 GSI"
-tar -xJf "$GSI_TAR" -C "$STAGE/images"
-# The CI artifact keeps the image at system/var/lib/lxc/android/android-rootfs.img;
-# older artifacts use system.img at the top level. Search the whole tree.
-ANDROID_ROOTFS="$(find "$STAGE/images" -type f \( -name 'android-rootfs.img' -o -name 'system.img' \) | head -n1)"
-[ -n "$ANDROID_ROOTFS" ] || fail "no android-rootfs.img/system.img inside $GSI_TAR"
-mv -f "$ANDROID_ROOTFS" "$STAGE/images/android-rootfs.img"
-# Drop the rest of the GSI tree (partitions/, system/var/lib/lxc/...): the installer only
-# needs the image itself.
-find "$STAGE/images" -mindepth 1 -maxdepth 1 ! -name 'android-rootfs.img' -exec rm -rf {} +
+echo "==> Preparing the Halium 9 GSI"
+# The Halium 9 GSI is distributed as an Android sparse image (magic 0xED26FF3A). The kernel
+# cannot loop-mount a sparse image, and the Halium initramfs mounts /data/android-rootfs.img
+# with `mount -o loop`, so it has to be expanded to the raw ext4 image first.
+if [ "$(od -An -tx1 -N4 "$GSI_IMG" | tr -d ' \n')" = "3aff26ed" ]; then
+    command -v simg2img >/dev/null 2>&1 \
+        || fail "$GSI_IMG is a sparse image and simg2img is missing (apt: android-sdk-libsparse-utils)"
+    echo "    sparse image: converting to raw with simg2img"
+    simg2img "$GSI_IMG" "$STAGE/images/android-rootfs.img" || fail "simg2img failed on $GSI_IMG"
+else
+    cp -f "$GSI_IMG" "$STAGE/images/android-rootfs.img"
+fi
+# 0x53EF at offset 1080 is the ext2/3/4 superblock magic; a sparse image or a truncated
+# download would not have it and would fail to mount on the phone.
+if [ "$(od -An -tx1 -j1080 -N2 "$STAGE/images/android-rootfs.img" | tr -d ' \n')" != "53ef" ]; then
+    fail "$STAGE/images/android-rootfs.img is not an ext filesystem (bad GSI or bad conversion)"
+fi
 ANDROID_BYTES="$(stat -c%s "$STAGE/images/android-rootfs.img")"
-echo "    android-rootfs.img: $((ANDROID_BYTES / 1024 / 1024)) MiB"
+echo "    android-rootfs.img: $((ANDROID_BYTES / 1024 / 1024)) MiB (raw ext4, from $(basename "$GSI_IMG"))"
 
 cp -f "$ROOTFS_GZ" "$STAGE/images/rootfs.img.gz"
 cp -f "$DEVICE_TAR" "$STAGE/device_${DEVICE}.tar.xz"
 
-ROOTFS_BYTES="$(gzip -l "$STAGE/images/rootfs.img.gz" | awk 'NR==2 {print $2}')"
+# The installer sizes its /data free-space check from this number, so it has to be the
+# real uncompressed size. gzip stores that size in a 32-bit trailer, so an image of
+# exactly 4 GiB reports 0 — prefer the plain image when it is still on disk, and fall
+# back to counting the decompressed bytes if the header is unusable.
+ROOTFS_BYTES=""
+ROOTFS_IMG="${ROOTFS_IMG:-$OUT_DIR/rootfs.img}"
+if [ -s "$ROOTFS_IMG" ]; then
+    ROOTFS_BYTES="$(stat -c%s "$ROOTFS_IMG")"
+    echo "==> rootfs uncompressed size from $(basename "$ROOTFS_IMG"): $ROOTFS_BYTES bytes"
+fi
+if [ -z "$ROOTFS_BYTES" ] || [ "$ROOTFS_BYTES" -le 0 ]; then
+    ROOTFS_BYTES="$(gzip -l "$STAGE/images/rootfs.img.gz" | awk 'NR==2 {print $2}')"
+fi
+if [ -z "$ROOTFS_BYTES" ] || [ "$ROOTFS_BYTES" -le 0 ]; then
+    echo "==> gzip trailer reports $ROOTFS_BYTES, counting decompressed bytes instead"
+    if command -v pigz >/dev/null 2>&1; then
+        ROOTFS_BYTES="$(pigz -dc "$STAGE/images/rootfs.img.gz" | wc -c)"
+    else
+        ROOTFS_BYTES="$(gzip -dc "$STAGE/images/rootfs.img.gz" | wc -c)"
+    fi
+fi
+[ "$ROOTFS_BYTES" -gt 0 ] || fail "could not determine the uncompressed rootfs size"
 
 cat > "$STAGE/META-INF/sakura/build.prop" <<MANIFEST
 # Build identification, written to /data/sakura-ubuntu-touch-build.prop on install.
@@ -117,7 +150,7 @@ sakura.build.codename=${deviceinfo_codename}
 sakura.build.halium_version=${deviceinfo_halium_version}
 sakura.build.rootfs_bytes=${ROOTFS_BYTES}
 sakura.build.android_rootfs_bytes=${ANDROID_BYTES}
-sakura.build.bootimg_bytes=${BOOT_PARTITION_SIZE}
+sakura.build.bootimg_bytes=${BOOT_BYTES}
 sakura.build.installer=${ZIP_NAME}
 MANIFEST
 

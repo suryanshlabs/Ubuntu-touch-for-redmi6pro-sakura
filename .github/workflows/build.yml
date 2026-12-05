@@ -1,6 +1,6 @@
 name: build-ubuntu-touch-sakura
 
-# Builds the Halium 10 kernel + boot image, assembles the flashable recovery zip and
+# Builds the Halium 9 kernel + boot image, assembles the flashable recovery zip and
 # publishes it. Every push builds; a tag (v*) or a manual run with release_tag also
 # creates a GitHub Release with the zip, its sha256 and its buildinfo attached.
 
@@ -17,7 +17,12 @@ on:
       port_version:
         description: 'Port version embedded in the artifact name'
         required: false
-        default: '0.1.0'
+        default: '0.1.7'
+      build_only:
+        description: 'Build and upload artifacts without creating or updating any release'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write
@@ -27,7 +32,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  PORT_VERSION: ${{ inputs.port_version || '0.1.0' }}
+  PORT_VERSION: ${{ inputs.port_version || '0.1.7' }}
 
 jobs:
   build:
@@ -59,7 +64,12 @@ jobs:
       - name: Cache build-tools downloads (clang, gcc, kernel, mkbootimg)
         uses: actions/cache@v4
         with:
-          path: workdir/downloads
+          # The kernel object directory is deliberately not cached: build.sh rebuilds the
+          # kernel from scratch so the boot image can never be linked from objects built
+          # with an older config (docs/PORTING_LOG.md, v0.1.4).
+          path: |
+            workdir/downloads
+            !workdir/downloads/KERNEL_OBJ
           key: downloads-${{ hashFiles('deviceinfo', 'device/halium.config') }}
           restore-keys: |
             downloads-
@@ -78,7 +88,14 @@ jobs:
           echo "clang build failed, retrying with the GCC 4.9 prebuilts" | tee -a "$GITHUB_STEP_SUMMARY"
           KERNEL_GCC=1 ./build.sh
 
-      - name: Fetch Ubuntu Touch rootfs and Halium 10 GSI
+      # build.sh runs this too; here it is its own step so a boot image without the Halium
+      # options shows up as a failed step instead of a release nobody can boot.
+      - name: Verify the kernel really carries the Halium options
+        run: >
+          ./scripts/verify-kernel-config.sh
+          workdir/downloads/KERNEL_OBJ/include/generated/autoconf.h
+
+      - name: Fetch Ubuntu Touch rootfs and Halium 9 GSI
         run: ./scripts/fetch-prebuilts.sh
 
       - name: Build rootfs.img
@@ -119,25 +136,94 @@ jobs:
       # Tagged pushes create a versioned release; a normal push keeps a rolling
       # "continuous-build" release updated with the newest zip.
       - name: Publish release
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && !inputs.build_only
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.release_tag || 'continuous-build' }}
           name: Ubuntu Touch 24.04 for Redmi 6 Pro - ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.release_tag || 'continuous build' }}
           draft: false
-          prerelease: true
+          # A v* tag is a real release, but a tag with a suffix (v0.1.3-beta) is a testing
+          # build and stays a pre-release so GitHub does not mark it "Latest"; so does the
+          # rolling continuous-build entry.
+          prerelease: ${{ !startsWith(github.ref, 'refs/tags/v') || contains(github.ref_name, '-') }}
           body: |
-            Ubuntu Touch 24.04 (Halium 10, arm64) for Xiaomi Redmi 6 Pro (`sakura`).
+            Ubuntu Touch 24.04 (Halium 9, arm64) for Xiaomi Redmi 6 Pro (`sakura`).
 
             Build commit: `${{ github.sha }}`
 
-            **Status: untested build output.** No one has booted this image on hardware yet.
-            See `docs/INSTALL_ME.md` for prerequisites (unlocked bootloader, OrangeFox,
-            ext4 unencrypted `/data`) and the rollback steps.
+            **Installer and log-capture fixes since v0.1.6-beta.** The images are the same;
+            the recovery installer and the pstore hook are not:
+            * the installer writes `/data/rootfs.img` and `/data/android-rootfs.img` first and
+              replaces the boot partition **last**, so any failure up to that point leaves
+              Android booting normally;
+            * a failed or short backup of the current boot image now **aborts** the install
+              (v0.1.6 printed a warning and continued);
+            * the boot partition is read back after writing, and a write that did not stick
+              is reported as a failure instead of success;
+            * the pstore hook now mounts the pstore filesystem before reading it. v0.1.6's
+              hook did not, so `/sys/fs/pstore` was empty and `/data/pstore-logs` was never
+              written; captures are also kept in one `boot-N` directory per boot instead of
+              being overwritten by the next boot.
 
-            * flash the `.zip` from OrangeFox / TWRP
-            * `boot.img` alone is also attached inside the zip under `partitions/`
-            * verify with the `.sha256` file
+            **Download the `.zip` only.** The `.sha256` and `.buildinfo` next to it are for
+            verification; no other file in this release is flashed.
+
+            **This is a single-boot install.** The zip overwrites the `boot` partition with the
+            Halium kernel and initramfs, so the phone boots straight into Ubuntu Touch and
+            Android stops booting -- there is no dual-boot menu. The Ubuntu rootfs is stored as
+            `/data/rootfs.img` only because sakura's 3.0 GiB system partition cannot hold it.
+            Nothing is written to `/system`.
+
+            Requirements: unlocked bootloader, OrangeFox/TWRP for sakura, **Android 9 firmware**
+            (MIUI V12.0.4.0.PDMMIXM or any ROM whose vendor partition is SDK 28 - check with
+            `adb shell getprop ro.vendor.build.version.sdk`), `/data` ext4 and unencrypted,
+            ~7 GB free in `/data`.
+
+            The boot image in this zip is written **unpadded** (~20 MB). Earlier builds padded it
+            to the 64 MiB the device tree declares, which some sakura units reject as too large
+            for their boot partition; that padding is gone.
+
+            * flash the `.zip` from OrangeFox / TWRP, then reboot to **system**
+            * first boot takes 5-10 minutes with a dark screen
+            * the installer saves Android's boot image to `/sdcard/sakura-ut-backup/boot-stock.img`;
+              flashing that back returns the phone to Android
+            * full guide: `docs/INSTALL_ME.md`
+
+            **Status: untested on hardware.** No one has booted this image on a real phone yet.
+            v0.1.0 - v0.1.2 install and then stop on the Xiaomi MI logo.
+
+            This build fixes the two defects found by auditing the boot chain itself:
+
+            1. **Console.** `sakura_defconfig` already enables VT and the framebuffer console at
+               the kernel commit this port builds, but this tree's `kernel/Makefile` embeds
+               `sakura-perf_defconfig` (which leaves VT off) as `/proc/config.gz`, so audits of
+               an earlier boot image reported VT as disabled. The build now forces
+               VT/VT_CONSOLE/FRAMEBUFFER_CONSOLE explicitly, points the embedded config at the
+               config that is really compiled, and a boot image whose embedded config lacks
+               them is refused.
+            2. **Wrong Halium generation.** The zip shipped a Halium 10 / Android 10 (SDK 29) GSI
+               while sakura's vendor partition is Android 9 (SDK 28). Halium 9 is the correct
+               generation for this device, and now what is packaged.
+
+            The boot image also carries a ramoops/pstore node now (the vendor DTS reserves the
+            region but nothing consumed it), and the initramfs copies those records to
+            `/data/pstore-logs` on the next boot - so even a boot that never reaches userspace
+            leaves a readable kernel log. See `docs/BOOT_LOG_COLLECTION.md`.
+
+            v0.1.5-beta shipped that kernel but not the log capture: its `boot.img` still carried
+            the stock 4,106,247-byte ramdisk untouched, because the overlay was merged from the
+            build tools' directory while `make-bootimage.sh` looks for it in the port root.
+            v0.1.6 merges `ramdisk-overlay/` from the port root and `scripts/verify-bootimg.py`
+            fails any boot image whose ramdisk lacks the hook.
+
+            See `docs/PORTING_LOG.md`, v0.1.5 and v0.1.6, for the evidence and what is still
+            unverified.
+
+            Verify before flashing:
+
+            ```bash
+            sha256sum -c sakura-ut24.04-halium9-*.zip.sha256
+            ```
           files: |
             dist/*.zip
             dist/*.sha256

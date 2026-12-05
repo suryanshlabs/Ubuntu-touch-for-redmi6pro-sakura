@@ -4,6 +4,16 @@ Everything below was gathered while setting this port up. Every claim has a sour
 open question is marked. Nothing here is a promise that the port boots; see
 `docs/PORTING_LOG.md` for the current state.
 
+> **Correction (v0.1.5).** Sections 2-5 choose **Halium 10** on the assumption that sakura
+> runs an Android 10 vendor. That assumption is wrong: sakura's last official firmware is
+> MIUI V12.0.4.0.PDMMIXM, which is **Android 9 / SDK 28**, so the port is **Halium 9**. The
+> reasoning in the rest of this file (kernel tree, MSM8953 specifics, partition layout,
+> kernel options) still applies; only the Halium generation changes. The size and GSI rows
+> in §8 and the `halium-10.0` URLs in §5 are likewise the superseded plan: the shipped
+> package uses the Halium 9 GSI (638,222,336 bytes raw) and needs 5,728 MiB free in `/data`.
+> For the current package use `docs/INSTALL_ME.md`; see `docs/PORTING_LOG.md`, v0.1.5, for
+> the evidence.
+
 ---
 
 ## 1. Device
@@ -151,7 +161,7 @@ device-tree/Halium-CI keys; the table maps them.
 | — | `deviceinfo_flash_offset_kernel` | `0x00008000` | default, base+0x8000 = `0x80008000` |
 | — | `deviceinfo_flash_offset_ramdisk` | `0x01000000` | `--ramdisk_offset` |
 | — | `deviceinfo_flash_offset_tags` | `0x00000100` | `--tags_offset` |
-| — | `deviceinfo_bootimg_partition_size` | **not set** | setting it makes `make-bootimage.sh` call `avbtool` without a key; `scripts/build-zip.sh` pads boot.img to the 64 MiB partition itself |
+| — | `deviceinfo_bootimg_partition_size` | **not set** | setting it makes `make-bootimage.sh` call `avbtool` without a key; `scripts/build-zip.sh` ships the unpadded boot image and only treats 64 MiB as an upper bound |
 | — | `deviceinfo_prebuilt_boot_ramdisk_source` | Halium `continuous` arm64 initrd | non-dynparts, see §7 |
 | — | `deviceinfo_rootfs_image_sector_size` | `4096` | eMMC logical sector size |
 | — | `deviceinfo_system_partition_size` | `4096M` | rootfs image size cap (system is only 3.0 GiB, hence /data install) |

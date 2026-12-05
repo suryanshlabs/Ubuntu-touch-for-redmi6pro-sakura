@@ -3,12 +3,12 @@
 # Extract the Xiaomi vendor blobs for sakura into a LineageOS-style vendor tree.
 #
 # Two sources are supported:
-#   1. a connected device running a stock Android 10 / LineageOS 17.1 build (adb)
-#   2. an extracted LineageOS 17.1 ROM zip (system.img / vendor.img already unpacked)
+#   1. a connected device running an Android 9 (SDK 28 vendor) build (adb)
+#   2. an extracted Android 9 ROM zip (system.img / vendor.img already unpacked)
 #
 # The blobs are only needed if you want to rebuild the Halium GSI or a device-specific
 # Android system image. The flashable zip produced by this project uses the prebuilt
-# generic Halium 10 GSI, so this script is optional for the normal build path.
+# generic Halium 9 GSI, so this script is optional for the normal build path.
 #
 # Usage:
 #   scripts/extract-blobs.sh --adb                  pull from a connected device
@@ -26,7 +26,7 @@ OUT="$ROOT/vendor/xiaomi/sakura"
 MODE=""
 SRC=""
 
-# Directories worth pulling from a stock sakura Android 10 build. Extend as the port
+# Directories worth pulling from a stock sakura Android 9 build. Extend as the port
 # needs more HALs; the list is intentionally explicit so the output stays reviewable.
 ADB_PATHS=(
     /vendor/lib64/hw

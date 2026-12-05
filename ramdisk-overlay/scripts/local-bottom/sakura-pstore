@@ -1,0 +1,74 @@
+#!/bin/sh
+#
+# Copy this boot's pstore/ramoops records to the userdata partition.
+#
+# Runs from /scripts/local-bottom, i.e. at the end of the Halium initramfs'
+# mountroot(): initramfs-tools-halium's mountroot() moves the mounted data
+# partition to ${rootmnt}/userdata just before it runs this directory, so this is
+# the first moment a persistent, recovery-readable place exists. ${rootmnt}/userdata
+# is the root of the userdata partition: recovery mounts that partition at /data,
+# which is why the logs appear there as /data/pstore-logs.
+#
+# ramoops keeps the kernel console, dmesg and pmsg in a reserved RAM region (see
+# scripts/patch-kernel-dts.sh). On a phone that never reaches userspace this is the
+# only boot log that exists, and it can be pulled from TWRP/OrangeFox as
+# /data/pstore-logs without booting Ubuntu Touch at all.
+#
+# Never fails the boot: every step is best-effort and the script always exits 0.
+
+[ -n "${rootmnt:-}" ] || exit 0
+[ -d "${rootmnt}/userdata" ] || exit 0
+
+# pstore is a separate pseudo-filesystem. The kernel creates /sys/fs/pstore in
+# sysfs as soon as the filesystem is registered, but nothing in the initramfs
+# mounts it, so without this mount the directory exists and is always empty -
+# the hook would silently save nothing on every boot.
+if ! grep -q " /sys/fs/pstore " /proc/mounts 2>/dev/null; then
+    mount -t pstore pstore /sys/fs/pstore 2>/dev/null || true
+fi
+[ -d /sys/fs/pstore ] || exit 0
+[ -n "$(ls -A /sys/fs/pstore 2>/dev/null)" ] || exit 0
+
+BASE="${rootmnt}/userdata/pstore-logs"
+mkdir -p "$BASE" 2>/dev/null || exit 0
+
+# One directory per boot, numbered by creation order. Never overwrite an earlier
+# capture: a later, healthy boot must not destroy the log of the boot that failed,
+# and a device without a usable clock cannot rely on timestamps for ordering.
+N=1
+while [ -d "$BASE/boot-$N" ]; do
+    N=$((N + 1))
+done
+DEST="$BASE/boot-$N"
+mkdir -p "$DEST" 2>/dev/null || exit 0
+
+SAVED=0
+for f in /sys/fs/pstore/*; do
+    [ -f "$f" ] || continue
+    if cp "$f" "$DEST/$(basename "$f")" 2>/dev/null; then
+        SAVED=$((SAVED + 1))
+    fi
+done
+
+# Nothing could be read (records already consumed, or an I/O error): do not leave
+# an empty directory behind that looks like a capture.
+if [ "$SAVED" -eq 0 ]; then
+    rmdir "$DEST" 2>/dev/null || true
+    exit 0
+fi
+
+{
+    echo "saved: $(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)"
+    echo "bootdir: boot-$N"
+    echo "cmdline: $(cat /proc/cmdline)"
+    echo "kernel: $(cat /proc/version)"
+    echo "files:"
+    ls -l "$DEST" 2>/dev/null
+} > "$DEST/boot-info.txt" 2>/dev/null
+
+# Point at the newest capture so recovery users do not have to guess the number.
+printf 'boot-%s\n' "$N" > "$BASE/latest" 2>/dev/null || true
+
+echo "initrd: saved $SAVED pstore log file(s) to /userdata/pstore-logs/boot-$N" > /dev/kmsg || true
+
+exit 0

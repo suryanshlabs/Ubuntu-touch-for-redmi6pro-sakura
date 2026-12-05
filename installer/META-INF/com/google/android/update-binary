@@ -1,37 +1,60 @@
-#!/bin/sh
+#!/sbin/sh
 #
-# Ubuntu Touch 24.04 (Halium 10) installer for Xiaomi Redmi 6 Pro (sakura)
-# Flash from OrangeFox / TWRP. Installs alongside Android in /data.
+# Ubuntu Touch 24.04 (Halium 9) installer for Xiaomi Redmi 6 Pro (sakura)
+# Flash from OrangeFox / TWRP. This replaces the boot image, so the phone boots Ubuntu
+# Touch directly: no dual-boot menu, and Android stops booting until the saved boot image is
+# flashed back. Only the rootfs images are stored as files in /data.
 #
 # Layout written by this script:
-#   /dev/block/by-name/boot   <- Halium kernel + initramfs   (partitions/boot.img)
-#   /data/rootfs.img          <- Ubuntu Touch rootfs         (images/rootfs.img.gz)
-#   /data/android-rootfs.img  <- Halium 10 GSI               (images/android-rootfs.img)
+#   /dev/block/by-name/boot   <- Halium 9 kernel + initramfs  (partitions/boot.img)
+#   /data/rootfs.img          <- Ubuntu Touch rootfs          (images/rootfs.img.gz)
+#   /data/android-rootfs.img  <- Halium 9 GSI (Android 9)     (images/android-rootfs.img)
 #
-# Everything is verified before anything is written, and the existing boot image is
-# backed up to /sdcard so the phone can always be returned to Android.
+# Order matters: the two /data images are written and verified FIRST, and the boot
+# partition is replaced LAST. Every failure before that point leaves Android's boot image
+# untouched, so the phone still boots Android. The original boot image is also dumped to
+# the userdata partition and synced before the boot partition is written.
 #
-# NOTE: the zip is unpacked into /data, never into /tmp. On this phone /tmp is a tmpfs
-# of a few hundred MiB, while the payload is ~2 GiB, so unpacking to /tmp always fails
-# with "No space left on device".
+# Nothing is unpacked into a second copy first. The big images are streamed straight out of
+# the zip into their final file, so the installer needs only rootfs + GSI of free space in
+# /data on top of the zip itself.
+#
+# NOTE: /tmp is a tmpfs of a few hundred MiB on this phone, so the payload is never staged
+# there. Small metadata files only.
 
 set -u
 
 OUTFD="/proc/self/fd/$2"
 ZIPFILE="$3"
 
-ui_print() { echo "ui_print $*" > "$OUTFD"; echo "ui_print" > "$OUTFD"; }
+# Written so a failed flash can always be diagnosed afterwards, even when recovery scrolls
+# the on-screen log away. Set once /data is mounted.
+LOG=""
+
+log_line() {
+    if [ -n "$LOG" ]; then
+        printf '%s\n' "$*" >> "$LOG" 2>/dev/null || true
+    fi
+    return 0
+}
+
+ui_print() {
+    echo "ui_print $*" > "$OUTFD" 2>/dev/null || true
+    echo "ui_print" > "$OUTFD" 2>/dev/null || true
+    log_line "$*"
+}
 
 die() {
     ui_print ""
     ui_print "! $*"
     ui_print "! Installation aborted."
+    ui_print "! Full log: ${LOG:-the recovery log}"
     exit 1
 }
 
 ui_print "*********************************************"
 ui_print " Ubuntu Touch 24.04 - Redmi 6 Pro (sakura)"
-ui_print " Halium 10 / arm64 - recovery installer"
+ui_print " Halium 9 / arm64 - recovery installer"
 ui_print "*********************************************"
 ui_print ""
 
@@ -40,17 +63,17 @@ DEVICE="$(getprop ro.product.device 2>/dev/null)"
 [ -z "$DEVICE" ] && DEVICE="$(getprop ro.build.product 2>/dev/null)"
 
 MATCH=0
-case "$DEVICE" in sakura|*sakura*) MATCH=1 ;; esac
+[ "$DEVICE" = "sakura" ] && MATCH=1
 if [ "$MATCH" -eq 0 ]; then
-    grep -qi "sakura" /proc/cmdline && MATCH=1
+    grep -qi "sakura" /proc/cmdline 2>/dev/null && MATCH=1
 fi
 # Escape hatch for people whose recovery reports a different codename.
 [ -e /tmp/sakura.force ] && MATCH=1
 
 if [ "$MATCH" -eq 0 ]; then
-    die "This package is for sakura (Redmi 6 Pro), but this device reports '$DEVICE'."
+    die "This package is for sakura (Redmi 6 Pro), but this device reports '${DEVICE:-unknown}'."
 fi
-ui_print "[*] Device check passed ($DEVICE)"
+ui_print "[*] Device check passed (${DEVICE:-sakura})"
 
 # ---------------------------------------------------------------- mount /data
 mount /data 2>/dev/null || true
@@ -60,11 +83,25 @@ fi
 if [ ! -d /data/media ] && [ ! -d /data/lost+found ]; then
     die "/data is not mounted. In recovery, decrypt userdata (enter PIN/pattern) or format it as ext4, then retry."
 fi
+
+if [ -d /data/media/0 ]; then
+    LOG="/data/media/0/sakura-ut-install.log"
+else
+    LOG="/data/sakura-ut-install.log"
+fi
+: > "$LOG" 2>/dev/null || LOG=""
+log_line "installer: $(date -u +%Y-%m-%dT%H:%M:%SZ) zip=$ZIPFILE device=$DEVICE"
 ui_print "[*] /data mounted"
+
+# A read-only /data looks mounted but every write below would fail.
+if ! : > /data/.sakura-write-test 2>/dev/null; then
+    die "/data is not writable (read-only mount?). Remount it read-write in recovery and retry."
+fi
+rm -f /data/.sakura-write-test 2>/dev/null || true
 
 WORK="/data/sakura-ut-install"
 rm -rf "$WORK"
-if ! mkdir -p "$WORK/images" "$WORK/partitions" "$WORK/meta"; then
+if ! mkdir -p "$WORK/partitions"; then
     die "Cannot create $WORK"
 fi
 # The exit status of the last command in an EXIT trap becomes the script's exit status.
@@ -77,71 +114,200 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# ---------------------------------------------------------------- unpack
-ui_print "[*] Unpacking images into /data (this takes a minute)..."
-if ! unzip -o "$ZIPFILE" "partitions/*" "images/*" "META-INF/sakura/*" -d "$WORK" >/dev/null 2>&1; then
-    die "Cannot unpack $ZIPFILE. Is this a valid zip, and is there room in /data?"
-fi
-
-BOOT_IMG="$WORK/partitions/boot.img"
-ROOTFS_GZ="$WORK/images/rootfs.img.gz"
-ANDROID_IMG="$WORK/images/android-rootfs.img"
-
-[ -s "$BOOT_IMG" ] || die "boot.img missing from the zip"
-[ -s "$ROOTFS_GZ" ] || die "rootfs.img.gz missing from the zip"
-[ -s "$ANDROID_IMG" ] || die "android-rootfs.img missing from the zip"
+ERR="$WORK/step.err"
 
 # ---------------------------------------------------------------- space check
-BUILD_PROP="$WORK/meta/META-INF/sakura/build.prop"
-ROOTFS_BYTES="$(sed -n 's/^sakura\.build\.rootfs_bytes=//p' "$BUILD_PROP" 2>/dev/null)"
-[ -z "$ROOTFS_BYTES" ] && ROOTFS_BYTES=3221225472
-ANDROID_BYTES="$(sed -n 's/^sakura\.build\.android_rootfs_bytes=//p' "$BUILD_PROP" 2>/dev/null)"
-[ -z "$ANDROID_BYTES" ] && ANDROID_BYTES=1073741824
-# rootfs + Android image + the unpacked copies now in $WORK + 1 GiB headroom
-NEED_KB=$(( (ROOTFS_BYTES + ANDROID_BYTES * 2) / 1024 + 1048576 ))
-AVAIL_KB="$(df -k /data | awk 'NR==2 {print $4}')"
-if [ -n "$AVAIL_KB" ] && [ "$AVAIL_KB" -lt "$NEED_KB" ]; then
-    die "Not enough free space in /data: need $((NEED_KB/1024)) MiB, available $((AVAIL_KB/1024)) MiB."
+# Read the manifest straight out of the zip: the check has to run before anything is
+# written, and the zip cannot be unpacked to read it.
+BUILD_PROP_REL="META-INF/sakura/build.prop"
+BUILD_PROP="$WORK/$BUILD_PROP_REL"
+MANIFEST="$(unzip -p "$ZIPFILE" "$BUILD_PROP_REL" 2>/dev/null || true)"
+ROOTFS_BYTES="$(printf '%s\n' "$MANIFEST" | sed -n 's/^sakura\.build\.rootfs_bytes=//p')"
+# A missing or non-numeric value means the manifest cannot be trusted. Treat 0 the same
+# way: it is what an exactly-4 GiB image looks like once gzip's 32-bit size field wraps,
+# and believing it would under-check /data by the whole rootfs and die mid-write.
+case "$ROOTFS_BYTES" in ''|*[!0-9]*) ROOTFS_BYTES=0 ;; esac
+[ "$ROOTFS_BYTES" -gt 0 ] || ROOTFS_BYTES=4294967296
+ANDROID_BYTES="$(printf '%s\n' "$MANIFEST" | sed -n 's/^sakura\.build\.android_rootfs_bytes=//p')"
+case "$ANDROID_BYTES" in ''|*[!0-9]*) ANDROID_BYTES=0 ;; esac
+[ "$ANDROID_BYTES" -gt 0 ] || ANDROID_BYTES=1073741824
+BOOT_BYTES_MANIFEST="$(printf '%s\n' "$MANIFEST" | sed -n 's/^sakura\.build\.bootimg_bytes=//p')"
+case "$BOOT_BYTES_MANIFEST" in ''|*[!0-9]*) BOOT_BYTES_MANIFEST=0 ;; esac
+# rootfs + GSI are written once, straight from the zip, so that is the real peak. The zip
+# and Android's own files are already counted as used by df. 1 GiB of headroom covers the
+# ext4 metadata, the small metadata files and rounding.
+NEED_KB=$(( (ROOTFS_BYTES + ANDROID_BYTES) / 1024 + 1048576 ))
+AVAIL_KB="$(df -k /data 2>/dev/null | awk 'NR==2 {print $4}')"
+case "$AVAIL_KB" in ''|*[!0-9]*) AVAIL_KB='' ;; esac
+if [ -n "$AVAIL_KB" ]; then
+    if [ "$AVAIL_KB" -lt "$NEED_KB" ]; then
+        die "Not enough free space in /data: need $((NEED_KB/1024)) MiB, available $((AVAIL_KB/1024)) MiB. Free up space (delete files, or remove an older /data/rootfs.img) and retry."
+    fi
+    ui_print "[*] Free space check passed ($((AVAIL_KB/1024)) MiB available, $((NEED_KB/1024)) MiB needed)"
+else
+    ui_print "[!] Could not read the free space of /data, continuing anyway."
 fi
-ui_print "[*] Free space check passed ($((AVAIL_KB/1024)) MiB available)"
 
-# ---------------------------------------------------------------- backup boot
+# ---------------------------------------------------------------- check the zip
+BOOT_IMG="$WORK/partitions/boot.img"
+if ! unzip -o "$ZIPFILE" "partitions/boot.img" "$BUILD_PROP_REL" -d "$WORK" >/dev/null 2>"$ERR"; then
+    die "Cannot unpack $ZIPFILE: $(tail -n 2 "$ERR" 2>/dev/null | tr '\n' ' ')"
+fi
+[ -s "$BOOT_IMG" ] || die "boot.img missing from the zip"
+[ -s "$BUILD_PROP" ] || die "META-INF/sakura/build.prop missing from the zip"
+
+# Both big entries are streamed later; make sure they are really in the archive first, so a
+# bad zip fails here instead of halfway through a 4 GiB write.
+for entry in images/rootfs.img.gz images/android-rootfs.img; do
+    unzip -l "$ZIPFILE" "$entry" 2>/dev/null | grep -q "$entry" \
+        || die "$entry missing from the zip"
+done
+
+# ---------------------------------------------------------------- boot image header
+# A truncated or wrong boot.img must fail here, before /data is filled for nothing.
+BOOT_MAGIC="$(dd if="$BOOT_IMG" bs=8 count=1 2>/dev/null)"
+[ "$BOOT_MAGIC" = "ANDROID!" ] || die "$BOOT_IMG is not an Android boot image (magic '$BOOT_MAGIC')."
+BOOT_IMG_BYTES="$(wc -c < "$BOOT_IMG")"
+if [ "$BOOT_BYTES_MANIFEST" -gt 0 ] && [ "$BOOT_IMG_BYTES" -ne "$BOOT_BYTES_MANIFEST" ]; then
+    die "boot.img is $BOOT_IMG_BYTES bytes, the zip's manifest says $BOOT_BYTES_MANIFEST (truncated zip)."
+fi
+ui_print "[*] Boot image checked ($BOOT_IMG_BYTES bytes, header OK)"
+
+# ---------------------------------------------------------------- boot partition
 BOOT_PART=""
 for p in /dev/block/by-name/boot /dev/block/bootdevice/by-name/boot; do
-    if [ -e "$p" ]; then BOOT_PART="$p"; break; fi
+    if [ -b "$p" ]; then BOOT_PART="$p"; break; fi
 done
-[ -n "$BOOT_PART" ] || die "boot partition not found."
+[ -n "$BOOT_PART" ] || die "boot block device not found."
 
-if [ -d /data/media/0 ]; then
-    BACKUP_DIR="/data/media/0/sakura-ut-backup"
-    mkdir -p "$BACKUP_DIR"
-    if [ ! -s "$BACKUP_DIR/boot-stock.img" ]; then
-        ui_print "[*] Backing up the current boot image to $BACKUP_DIR"
-        dd if="$BOOT_PART" of="$BACKUP_DIR/boot-stock.img" bs=1M 2>/dev/null || true
-    fi
+# build-zip.sh ships the real boot.img (~15-25 MB), never padded to the 64 MiB the device
+# tree declares: some sakura units have a smaller boot partition. Because the image is not
+# padded, a partition that is smaller than the image would mean it really does not fit, so
+# verify the size first and refuse instead of writing past the end of the partition.
+BOOT_NODE=""
+if command -v readlink >/dev/null 2>&1; then
+    BOOT_NODE="$(basename "$(readlink "$BOOT_PART" 2>/dev/null)" 2>/dev/null)"
 fi
-
-# ---------------------------------------------------------------- flash boot
-ui_print "[*] Flashing Halium boot image to $BOOT_PART"
-dd if="$BOOT_IMG" of="$BOOT_PART" bs=1M 2>/dev/null || die "Failed to write the boot image."
-sync
+BOOT_SECTORS=""
+[ -n "$BOOT_NODE" ] && BOOT_SECTORS="$(cat "/sys/class/block/$BOOT_NODE/size" 2>/dev/null)"
+case "$BOOT_SECTORS" in ''|*[!0-9]*) BOOT_SECTORS='' ;; esac
+BOOT_PART_BYTES=0
+if [ -n "$BOOT_SECTORS" ]; then
+    BOOT_PART_BYTES=$((BOOT_SECTORS * 512))
+    if [ "$BOOT_IMG_BYTES" -gt "$BOOT_PART_BYTES" ]; then
+        die "boot.img is $BOOT_IMG_BYTES bytes but the boot partition is only $BOOT_PART_BYTES bytes."
+    fi
+    ui_print "[*] Boot image fits the partition ($BOOT_IMG_BYTES of $BOOT_PART_BYTES bytes, unpadded)"
+else
+    ui_print "[!] Could not read the boot partition size, writing $BOOT_IMG_BYTES bytes anyway."
+fi
 
 # ---------------------------------------------------------------- rootfs
+# Streamed out of the zip: one write of rootfs + GSI, no second copy in /data.
+# unzip's exit status is lost in a pipeline, so it is written to a file and read back.
+STREAM_RC="$WORK/stream.rc"
 ui_print "[*] Writing /data/rootfs.img (usually 2-4 minutes)..."
 rm -f /data/rootfs.img
-if ! gzip -dc "$ROOTFS_GZ" > /data/rootfs.img; then
+if ! { unzip -p "$ZIPFILE" "images/rootfs.img.gz" 2>"$ERR"; echo $? > "$STREAM_RC"; } \
+        | gzip -dc > /data/rootfs.img 2>>"$ERR"; then
     rm -f /data/rootfs.img
-    die "Failed to decompress rootfs.img.gz (out of space?)."
+    die "Failed to write /data/rootfs.img: $(tail -n 2 "$ERR" 2>/dev/null | tr '\n' ' ')"
+fi
+if [ "$(cat "$STREAM_RC" 2>/dev/null)" != "0" ]; then
+    rm -f /data/rootfs.img
+    die "Could not read images/rootfs.img.gz from the zip: $(tail -n 2 "$ERR" 2>/dev/null | tr '\n' ' ')"
+fi
+WROTE_BYTES="$(wc -c < /data/rootfs.img)"
+if [ "$WROTE_BYTES" -ne "$ROOTFS_BYTES" ]; then
+    rm -f /data/rootfs.img
+    die "/data/rootfs.img is $WROTE_BYTES bytes, expected $ROOTFS_BYTES (out of space or a corrupt zip)."
 fi
 sync
+ui_print "[*] /data/rootfs.img written ($WROTE_BYTES bytes)"
 
 ui_print "[*] Writing /data/android-rootfs.img"
 rm -f /data/android-rootfs.img
-cp -f "$ANDROID_IMG" /data/android-rootfs.img || die "Failed to copy android-rootfs.img."
+if ! { unzip -p "$ZIPFILE" "images/android-rootfs.img" 2>"$ERR"; echo $? > "$STREAM_RC"; } \
+        | cat > /data/android-rootfs.img 2>>"$ERR"; then
+    die "Failed to write /data/android-rootfs.img: $(tail -n 2 "$ERR" 2>/dev/null | tr '\n' ' ')"
+fi
+if [ "$(cat "$STREAM_RC" 2>/dev/null)" != "0" ]; then
+    die "Could not read images/android-rootfs.img from the zip: $(tail -n 2 "$ERR" 2>/dev/null | tr '\n' ' ')"
+fi
+WROTE_BYTES="$(wc -c < /data/android-rootfs.img)"
+if [ "$WROTE_BYTES" -ne "$ANDROID_BYTES" ]; then
+    die "/data/android-rootfs.img is $WROTE_BYTES bytes, expected $ANDROID_BYTES."
+fi
+sync
+ui_print "[*] /data/android-rootfs.img written ($WROTE_BYTES bytes)"
+
 # Stale images from a previous install would be mounted instead of ours.
 rm -f /data/system.img 2>/dev/null || true
 
 cp -f "$BUILD_PROP" /data/sakura-ubuntu-touch-build.prop 2>/dev/null || true
+
+# ---------------------------------------------------------------- backup boot
+# Without a recoverable copy of the current boot image there is no way back to Android, so
+# this is a hard requirement now: if the dump fails, nothing is overwritten.
+if [ -d /data/media/0 ]; then
+    BACKUP_DIR="/data/media/0/sakura-ut-backup"
+else
+    BACKUP_DIR="/data/sakura-ut-backup"
+fi
+BACKUP="$BACKUP_DIR/boot-stock.img"
+mkdir -p "$BACKUP_DIR" 2>/dev/null || die "Cannot create $BACKUP_DIR"
+
+# Always take a FRESH backup: a stale copy from a previous install would be restored
+# instead of the real Android boot image. The backup is verified byte-for-byte against the
+# partition before anything is overwritten.
+rm -f "$BACKUP" 2>/dev/null || true
+ui_print "[*] Backing up the current boot image to $BACKUP (fresh copy)"
+if ! dd if="$BOOT_PART" of="$BACKUP" bs=1M 2>"$ERR"; then
+    rm -f "$BACKUP" 2>/dev/null || true
+    die "Could not back up the boot partition: $(tail -n 1 "$ERR" 2>/dev/null). Nothing was written to boot."
+fi
+# The backup must reach the disk before the partition is overwritten.
+sync
+BACKUP_BYTES="$(wc -c < "$BACKUP")"
+if [ "$BOOT_PART_BYTES" -gt 0 ] && [ "$BACKUP_BYTES" -ne "$BOOT_PART_BYTES" ]; then
+    rm -f "$BACKUP" 2>/dev/null || true
+    die "Boot backup is $BACKUP_BYTES bytes, expected $BOOT_PART_BYTES. Nothing was written to boot."
+fi
+# Byte-for-byte verification: a short or corrupted dump must abort the install.
+if [ "$BOOT_PART_BYTES" -gt 0 ]; then
+    if ! cmp -s "$BACKUP" "$BOOT_PART"; then
+        rm -f "$BACKUP" 2>/dev/null || true
+        die "Boot backup does not match the boot partition byte-for-byte. Nothing was written to boot."
+    fi
+fi
+ui_print "[*] Boot image backed up and verified ($BACKUP_BYTES bytes)"
+
+# ---------------------------------------------------------------- flash boot
+ui_print "[*] Flashing Halium boot image to $BOOT_PART"
+if ! dd if="$BOOT_IMG" of="$BOOT_PART" bs=1M 2>"$ERR"; then
+    die "Failed to write the boot image: $(tail -n 2 "$ERR" 2>/dev/null | tr '\n' ' '). Re-flash $BACKUP from recovery."
+fi
+sync
+# Read the image back byte-for-byte: a silently rejected or partial write must not be
+# reported as a successful install.
+READBACK="$WORK/boot-readback.img"
+dd if="$BOOT_PART" bs=4096 count=$(( (BOOT_IMG_BYTES + 4095) / 4096 )) 2>/dev/null \
+    | head -c "$BOOT_IMG_BYTES" > "$READBACK" 2>/dev/null || true
+if [ ! -s "$READBACK" ] || [ "$(wc -c < "$READBACK")" -ne "$BOOT_IMG_BYTES" ]; then
+    rm -f "$READBACK" 2>/dev/null || true
+    die "Could not read back the boot image for verification. Re-flash $BACKUP from recovery."
+fi
+if ! cmp -s "$READBACK" "$BOOT_IMG"; then
+    rm -f "$READBACK" 2>/dev/null || true
+    die "The boot partition does not match the written image byte-for-byte (write did not stick). Re-flash $BACKUP from recovery."
+fi
+rm -f "$READBACK" 2>/dev/null || true
+# Magic check as a final sanity test.
+FLASHED_MAGIC="$(dd if="$BOOT_PART" bs=8 count=1 2>/dev/null)"
+if [ "$FLASHED_MAGIC" != "ANDROID!" ]; then
+    die "The boot partition does not contain an Android boot image after writing (read back '$FLASHED_MAGIC'). Re-flash $BACKUP from recovery."
+fi
+ui_print "[*] Boot partition written and verified byte-for-byte"
 
 sync
 ui_print "[*] Data written and synced."
@@ -153,10 +319,15 @@ ui_print ""
 ui_print "  Next steps:"
 ui_print "   1. Reboot to system (do NOT reboot to recovery)."
 ui_print "   2. First boot takes 5-10 minutes; the screen stays dark for a while."
-ui_print "   3. To go back to Android: flash /sdcard/sakura-ut-backup/boot-stock.img"
-ui_print "      from recovery, or 'fastboot flash boot boot-stock.img' on a PC."
+ui_print "   3. Kernel logs from a failed boot land in /data/pstore-logs (see docs)."
 ui_print ""
-ui_print "  Android data is untouched: the Ubuntu images live next to it in /data."
+ui_print "  To go back to Android, flash this file from recovery:"
+ui_print "    $BACKUP"
+ui_print "  or pull it and use 'fastboot flash boot boot-stock.img'."
+ui_print ""
+ui_print "  Single-boot: Android will not boot until you flash it back."
+ui_print "  Its files in /data are untouched."
+ui_print "  Install log saved to ${LOG:-the recovery log}"
 ui_print ""
 ui_print "*********************************************"
 

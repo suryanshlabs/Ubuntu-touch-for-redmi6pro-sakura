@@ -79,7 +79,30 @@ check_url() {
 }
 check_url "${deviceinfo_prebuilt_boot_ramdisk_source:-}" "halium boot ramdisk"
 check_url "${ROOTFS_URL:-https://ci.ubports.com/job/ubuntu-touch-rootfs/job/ubports%2F24.04-2.x/lastStableBuild/artifact/ubuntu-touch-android9plus-rootfs-arm64.tar.gz}" "ubuntu touch rootfs"
-check_url "${GSI_URL:-https://ci.ubports.com/job/UBportsCommunityPortsJenkinsCI/job/ubports%2Fporting%2Fcommunity-ports%2Fjenkins-ci%2Fgeneric_arm64/job/halium-10.0/lastSuccessfulBuild/artifact/halium_halium_arm64.tar.xz}" "halium 10 gsi"
+check_url "${GSI_URL:-https://mirrors.lolinet.com/firmware/halium/ubport/system.img}" "halium 9 gsi"
+
+# The Halium 9 GSI ships as an Android sparse image; build-zip.sh expands it with simg2img.
+if command -v simg2img >/dev/null 2>&1; then
+    ok "simg2img present (needed to expand the Halium 9 GSI)"
+else
+    warn "simg2img not installed - 'assemble flashable zip' will fail (apt: android-sdk-libsparse-utils)"
+fi
+
+echo "==> initramfs overlay"
+# make-bootimage.sh merges ./ramdisk-overlay from the port root into the boot ramdisk; if it
+# is absent the pstore hook is silently left out of boot.img (that is what v0.1.5-beta did).
+if [ -x ramdisk-overlay/scripts/local-bottom/sakura-pstore ]; then
+    ok "ramdisk-overlay/scripts/local-bottom/sakura-pstore is present and executable"
+else
+    bad "ramdisk-overlay/scripts/local-bottom/sakura-pstore is missing or not executable"
+fi
+# pstore is a separate pseudo-filesystem; the initramfs never mounts it, so a hook that
+# only lists /sys/fs/pstore saves nothing. v0.1.6 shipped exactly that.
+if grep -q 'mount -t pstore' ramdisk-overlay/scripts/local-bottom/sakura-pstore 2>/dev/null; then
+    ok "pstore hook mounts the pstore filesystem before reading it"
+else
+    bad "pstore hook does not mount pstore: /sys/fs/pstore would be empty and no log saved"
+fi
 
 echo "==> port-root overlay"
 # build-tarball-mainline.sh runs `cp -av overlay/* "$dir/"` unconditionally, so the
@@ -100,6 +123,18 @@ if sh -n installer/META-INF/com/google/android/update-binary 2>/dev/null; then
     ok "installer update-binary (posix sh syntax)"
 else
     bad "installer update-binary is not valid POSIX sh"
+fi
+
+echo "==> boot image verifier"
+if command -v python3 >/dev/null 2>&1; then
+    if TESTOUT="$(python3 "$ROOT/scripts/test_verify_bootimg.py" 2>&1)"; then
+        ok "scripts/verify-bootimg.py structural tests (synthetic boot images)"
+    else
+        bad "scripts/verify-bootimg.py structural tests"
+        printf '%s\n' "$TESTOUT" | sed 's/^/        /'
+    fi
+else
+    warn "python3 not installed - cannot run the boot image verifier tests"
 fi
 
 echo
