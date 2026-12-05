@@ -257,31 +257,30 @@ fi
 BACKUP="$BACKUP_DIR/boot-stock.img"
 mkdir -p "$BACKUP_DIR" 2>/dev/null || die "Cannot create $BACKUP_DIR"
 
-if [ -s "$BACKUP" ]; then
-    EXISTING_BYTES="$(wc -c < "$BACKUP")"
-    if [ "$BOOT_PART_BYTES" -gt 0 ] && [ "$EXISTING_BYTES" -ne "$BOOT_PART_BYTES" ]; then
-        ui_print "[!] Existing backup is $EXISTING_BYTES bytes, partition is $BOOT_PART_BYTES; replacing it"
-        rm -f "$BACKUP"
-    else
-        ui_print "[*] Keeping the existing boot backup ($EXISTING_BYTES bytes)"
-    fi
+# Always take a FRESH backup: a stale copy from a previous install would be restored
+# instead of the real Android boot image. The backup is verified byte-for-byte against the
+# partition before anything is overwritten.
+rm -f "$BACKUP" 2>/dev/null || true
+ui_print "[*] Backing up the current boot image to $BACKUP (fresh copy)"
+if ! dd if="$BOOT_PART" of="$BACKUP" bs=1M 2>"$ERR"; then
+    rm -f "$BACKUP" 2>/dev/null || true
+    die "Could not back up the boot partition: $(tail -n 1 "$ERR" 2>/dev/null). Nothing was written to boot."
 fi
-
-if [ ! -s "$BACKUP" ]; then
-    ui_print "[*] Backing up the current boot image to $BACKUP"
-    if ! dd if="$BOOT_PART" of="$BACKUP" bs=1M 2>"$ERR"; then
+# The backup must reach the disk before the partition is overwritten.
+sync
+BACKUP_BYTES="$(wc -c < "$BACKUP")"
+if [ "$BOOT_PART_BYTES" -gt 0 ] && [ "$BACKUP_BYTES" -ne "$BOOT_PART_BYTES" ]; then
+    rm -f "$BACKUP" 2>/dev/null || true
+    die "Boot backup is $BACKUP_BYTES bytes, expected $BOOT_PART_BYTES. Nothing was written to boot."
+fi
+# Byte-for-byte verification: a short or corrupted dump must abort the install.
+if [ "$BOOT_PART_BYTES" -gt 0 ]; then
+    if ! cmp -s "$BACKUP" "$BOOT_PART"; then
         rm -f "$BACKUP" 2>/dev/null || true
-        die "Could not back up the boot partition: $(tail -n 1 "$ERR" 2>/dev/null). Nothing was written to boot."
+        die "Boot backup does not match the boot partition byte-for-byte. Nothing was written to boot."
     fi
-    # The backup must reach the disk before the partition is overwritten, and it must have
-    # the full partition size or it is not a restorable image.
-    sync
-    BACKUP_BYTES="$(wc -c < "$BACKUP")"
-    if [ "$BOOT_PART_BYTES" -gt 0 ] && [ "$BACKUP_BYTES" -ne "$BOOT_PART_BYTES" ]; then
-        die "Boot backup is $BACKUP_BYTES bytes, expected $BOOT_PART_BYTES. Nothing was written to boot."
-    fi
-    ui_print "[*] Boot image backed up and synced ($BACKUP_BYTES bytes)"
 fi
+ui_print "[*] Boot image backed up and verified ($BACKUP_BYTES bytes)"
 
 # ---------------------------------------------------------------- flash boot
 ui_print "[*] Flashing Halium boot image to $BOOT_PART"
@@ -289,13 +288,26 @@ if ! dd if="$BOOT_IMG" of="$BOOT_PART" bs=1M 2>"$ERR"; then
     die "Failed to write the boot image: $(tail -n 2 "$ERR" 2>/dev/null | tr '\n' ' '). Re-flash $BACKUP from recovery."
 fi
 sync
-# Read the first block back: a silently rejected write would otherwise be reported as a
-# successful install.
+# Read the image back byte-for-byte: a silently rejected or partial write must not be
+# reported as a successful install.
+READBACK="$WORK/boot-readback.img"
+dd if="$BOOT_PART" bs=4096 count=$(( (BOOT_IMG_BYTES + 4095) / 4096 )) 2>/dev/null \
+    | head -c "$BOOT_IMG_BYTES" > "$READBACK" 2>/dev/null || true
+if [ ! -s "$READBACK" ] || [ "$(wc -c < "$READBACK")" -ne "$BOOT_IMG_BYTES" ]; then
+    rm -f "$READBACK" 2>/dev/null || true
+    die "Could not read back the boot image for verification. Re-flash $BACKUP from recovery."
+fi
+if ! cmp -s "$READBACK" "$BOOT_IMG"; then
+    rm -f "$READBACK" 2>/dev/null || true
+    die "The boot partition does not match the written image byte-for-byte (write did not stick). Re-flash $BACKUP from recovery."
+fi
+rm -f "$READBACK" 2>/dev/null || true
+# Magic check as a final sanity test.
 FLASHED_MAGIC="$(dd if="$BOOT_PART" bs=8 count=1 2>/dev/null)"
 if [ "$FLASHED_MAGIC" != "ANDROID!" ]; then
     die "The boot partition does not contain an Android boot image after writing (read back '$FLASHED_MAGIC'). Re-flash $BACKUP from recovery."
 fi
-ui_print "[*] Boot partition written and verified"
+ui_print "[*] Boot partition written and verified byte-for-byte"
 
 sync
 ui_print "[*] Data written and synced."

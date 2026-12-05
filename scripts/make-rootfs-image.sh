@@ -25,6 +25,7 @@ cd "$ROOT"
 SIZE="${1:-${ROOTFS_SIZE:-4G}}"
 ROOTFS_TAR="${ROOTFS_TAR:-ota/ubuntu-touch-android9plus-rootfs-arm64.tar.gz}"
 OVERLAY="${OVERLAY:-device/overlay/system}"
+DEVICE_TAR="${DEVICE_TAR:-out/device_sakura.tar.xz}"
 OUT_DIR="${OUT_DIR:-$ROOT/out}"
 IMG="$OUT_DIR/rootfs.img"
 
@@ -70,6 +71,12 @@ if truncate -s "$SIZE" "$IMG" && mkfs.ext4 "${MKFS_OPTS[@]}" -E lazy_itable_init
         echo "==> Applying device overlay from $OVERLAY"
         cp -a "$OVERLAY/." "$MNT/"
     fi
+    if [ -s "$DEVICE_TAR" ]; then
+        echo "==> Integrating device tarball overlay store from $DEVICE_TAR"
+        tar -xJf "$DEVICE_TAR" -C "$MNT" --strip-components=1 system 2>/dev/null || true
+    else
+        echo "==> WARNING: device tarball $DEVICE_TAR not found; kernel modules/overlay store not integrated"
+    fi
     sync
     umount "$MNT"
     rmdir "$MNT" 2>/dev/null || true
@@ -81,6 +88,12 @@ else
     if [ -d "$OVERLAY" ]; then
         echo "==> Applying device overlay from $OVERLAY"
         cp -a "$OVERLAY/." "$XDIR/"
+    fi
+    if [ -s "$DEVICE_TAR" ]; then
+        echo "==> Integrating device tarball overlay store from $DEVICE_TAR"
+        tar -xJf "$DEVICE_TAR" -C "$XDIR" --strip-components=1 system 2>/dev/null || true
+    else
+        echo "==> WARNING: device tarball $DEVICE_TAR not found; kernel modules/overlay store not integrated"
     fi
     rm -f "$IMG"
     mkfs.ext4 "${MKFS_OPTS[@]}" -d "$XDIR" "$IMG" "$SIZE"
