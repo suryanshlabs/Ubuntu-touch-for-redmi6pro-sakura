@@ -175,7 +175,7 @@ away.
 | `partitions/boot.img` | 16,140,288 | written to the `boot` partition (kernel 12,028,978 + ramdisk 4,107,151, 2048-byte pages, `second_size=0`); written unpadded |
 | `images/rootfs.img.gz` | 974,764,356 (stored) | `/data/rootfs.img`, exactly 4,294,967,296 bytes (4 GiB ext4 after gunzip) |
 | `images/android-rootfs.img` | 638,222,336 | `/data/android-rootfs.img`, Halium 9 (Android 9 / SDK 28) GSI, raw ext4 |
-| `META-INF/sakura/build.prop` | 527 | copied to `/data/sakura-ubuntu-touch-build.prop` |
+| `META-INF/sakura/build.prop` | 515 | copied to `/data/sakura-ubuntu-touch-build.prop` |
 | `device_sakura.tar.xz` | 15,466,564 | device tarball; integrated into `rootfs.img` at build time (overlay store at `/opt/halium-overlay`) |
 | `META-INF/sakura/manifest` | 1,826 | required payloads, destinations, sizes and sha256; the installer refuses anything that does not match |
 | `META-INF/com/google/android/update-binary` | ~25 KB | the common installer backend (also inside `META-INF/com/google/android/updater-script`) |
