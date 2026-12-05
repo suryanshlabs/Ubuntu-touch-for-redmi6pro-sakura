@@ -17,7 +17,7 @@ on:
       port_version:
         description: 'Port version embedded in the artifact name'
         required: false
-        default: '0.1.8'
+        default: '0.1.9'
       build_only:
         description: 'Build and upload artifacts without creating or updating any release'
         type: boolean
@@ -32,7 +32,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  PORT_VERSION: ${{ inputs.port_version || '0.1.8' }}
+  PORT_VERSION: ${{ inputs.port_version || '0.1.9' }}
 
 jobs:
   build:
@@ -151,13 +151,21 @@ jobs:
 
             Build commit: `${{ github.sha }}`
 
-            **Changes since v0.1.7-beta.**
+            **Changes since v0.1.8-beta.**
+            * one common installer backend (`META-INF/com/google/android/update-binary`) is
+              used for both source methods: USB OTG and ADB Sideload run the same installer
+              on the same zip (the package path/handle is detected, no fixed OTG mount
+              path is assumed, paths with spaces are handled);
+            * the installer is manifest-driven: it reads `META-INF/sakura/manifest` and
+              validates every payload's entry, destination, mode, size and sha256;
+            * `/data/rootfs.img`, `/data/android-rootfs.img` and
+              `/data/sakura-ubuntu-touch-build.prop` are installed and verified; a fresh
+              backup of the current boot partition is created at
+              `/data/sakura-ut-backup/boot-before-install.img` (+ `.meta`,
+              `install.log`);
             * the device tarball (`device_sakura.tar.xz`) is now integrated into `rootfs.img`
               at build time, so the rootfs carries the kernel modules and the UBports overlay
               store at `/opt/halium-overlay` (the installer no longer needs to extract it);
-            * the installer now **preserves** a verified Android boot backup across repeat
-              installations and never overwrites `boot-stock.img` automatically; when the
-              current boot differs from stock it is saved separately as `boot-previous.img`;
             * the device-tarball extraction in `make-rootfs-image.sh` is now strict and
               validated against the overlay-store layout, failing the build if required
               kernel modules or overlay files are missing or misplaced;
@@ -179,7 +187,7 @@ jobs:
             Requirements: unlocked bootloader, OrangeFox/TWRP for sakura, **Android 9 firmware**
             (MIUI V12.0.4.0.PDMMIXM or any ROM whose vendor partition is SDK 28 - check with
             `adb shell getprop ro.vendor.build.version.sdk`), `/data` ext4 and unencrypted,
-            ~7 GB free in `/data`.
+            ~5,728 MiB free in `/data` (4 GiB rootfs + 609 MiB GSI + 1 GiB headroom).
 
             The boot image in this zip is written **unpadded** (~20 MB). Earlier builds padded it
             to the 64 MiB the device tree declares, which some sakura units reject as too large
@@ -187,7 +195,8 @@ jobs:
 
             * flash the `.zip` from OrangeFox / TWRP, then reboot to **system**
             * first boot takes 5-10 minutes with a dark screen
-            * the installer saves Android's boot image to `/sdcard/sakura-ut-backup/boot-stock.img`;
+            * the installer saves a verified backup of the current boot image to
+              `/data/sakura-ut-backup/boot-before-install.img` (+ `.meta`, `install.log`);
               flashing that back returns the phone to Android
             * full guide: `docs/INSTALL_ME.md`
 

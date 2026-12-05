@@ -22,3 +22,6 @@
 *.swp
 *.log
 .ref/
+
+# Local build staging directory (manual payload staging)
+/build-in/

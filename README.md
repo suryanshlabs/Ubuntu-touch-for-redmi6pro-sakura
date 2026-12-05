@@ -55,7 +55,7 @@ Full research, sources and decisions: [RESEARCH.md](RESEARCH.md).
 
 There is **no dual-boot menu**. The zip overwrites the `boot` partition with the Halium
 kernel and initramfs, so the phone boots straight into Ubuntu Touch every time and Android
-stops booting (reflash the saved `boot-stock.img` to bring it back). Only the rootfs *files*
+stops booting (reflash the saved boot backup (`/data/sakura-ut-backup/boot-before-install.img`) to bring it back). Only the rootfs *files*
 live in `/data`: `systempart=` is deliberately **not** in the kernel cmdline, the rootfs is
 `/data/rootfs.img` and the Android GSI `/data/android-rootfs.img`.
 
@@ -91,9 +91,30 @@ Requirements: unlocked bootloader, OrangeFox/TWRP for sakura, **Android 9 firmwa
 ext4 and not encrypted, and 5,728 MiB (about 5.7 GiB) free in `/data` — the exact figure the
 installer checks, computed from the zip's manifest.
 
-The installer backs up the Android boot image to
-`/sdcard/sakura-ut-backup/boot-stock.img` before touching anything, so the phone can always
-go back to Android. Full step-by-step instructions, including rollback:
+Before installation, manually in OrangeFox:
+
+1. Boot into OrangeFox and open **Format Data**, then manually confirm it.
+2. Reboot OrangeFox back into Recovery.
+3. Open **Wipe** and manually wipe **System**, **Cache**, **Dalvik/ART Cache**.
+
+The ZIP never formats, repartitions or wipes `/data`, and the manual Format Data step is
+required: the zip assumes `/data` is already formatted and empty.
+
+The same ZIP is used for both flash methods:
+
+* **Method A: USB OTG** — keep the ZIP on a USB pendrive, connect it via USB OTG, then
+  in OrangeFox: *Install* → browse to **USB OTG storage** → select the ZIP → swipe to
+  flash.
+* **Method B: PC ADB Sideload** — keep the same ZIP on a PC, enter OrangeFox's ADB
+  Sideload mode, send the package; the recovery receives and executes it.
+
+After flashing, the common installer detects the source (OTG or ADB Sideload) from the
+package path, validates the zip against its manifest (entry, destination, mode, size,
+sha256), installs and verifies `/data/rootfs.img`, `/data/android-rootfs.img` and
+`/data/sakura-ubuntu-touch-build.prop`, creates a verified backup of the current boot
+partition at `/data/sakura-ut-backup/boot-before-install.img` (plus `.meta` and
+`install.log`), and only then flashes the Halium boot image last and reads the boot
+partition back. Full step-by-step instructions, including rollback:
 [docs/INSTALL_ME.md](docs/INSTALL_ME.md).
 
 ## Hardware status
