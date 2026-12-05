@@ -7,14 +7,18 @@ The Ubuntu rootfs is kept as two files in `/data` only because sakura's 3.0 GiB 
 partition cannot hold the 4 GiB image; Android's own files there are left untouched, and
 flashing the saved `boot-stock.img` brings Android back.
 
-This page describes the package this branch builds, **`sakura-ut24.04-halium9-v0.1.7-…zip`**:
+This page describes the package this branch builds, **`sakura-ut24.04-halium9-v0.1.8-…zip`**:
 Ubuntu Touch 24.04, **Halium 9**, Android 9 base.
 
-> **It differs from the published `v0.1.6-beta` zip in three ways that matter for a first
-> flash:** v0.1.6 writes the boot partition before the `/data` images (so a failed rootfs
-> write leaves Android unbootable), treats a failed boot backup as a warning and continues,
-> and its pstore hook never mounts the pstore filesystem - so `/data/pstore-logs` stays
-> empty on that build. Use a build from this branch if you want those fixes.
+> **Changes since the published `v0.1.7-beta` zip:** the device tarball
+> (`device_sakura.tar.xz`) is now integrated into `rootfs.img` at build time, so the
+> rootfs carries the kernel modules and the UBports overlay store at
+> `/opt/halium-overlay`; the installer now preserves a verified Android boot backup across
+> repeat installations (saving a differing current boot as `boot-previous.img`); and the
+> device-tarball extraction in `make-rootfs-image.sh` is strict and validated against the
+> overlay-store layout. The installer still writes `/data/rootfs.img` and
+> `/data/android-rootfs.img` first and replaces the boot partition last; the boot partition
+> is read back after writing; and the pstore hook mounts the pstore filesystem before reading it.
 
 > **Status:** the zip produced by this repository has **never been flashed to hardware**.
 > Treat the first flash as an experiment on a phone whose data you can lose.
@@ -60,7 +64,7 @@ is lost).
 
 ## 3. Flash
 
-1. Copy the zip to internal storage (`adb push sakura-ut24.04-halium9-v0.1.6-*.zip /sdcard/`).
+1. Copy the zip to internal storage (`adb push sakura-ut24.04-halium9-v0.1.8-*.zip /sdcard/`).
 2. In OrangeFox: *Install -> select the zip -> swipe to confirm*.
 3. Watch the log. What the shipped installer actually prints:
 
@@ -108,10 +112,11 @@ This alone will **not** give you a working Ubuntu Touch: `/data/rootfs.img` and
 ## 5. What the zip contains
 
 The image sizes below are the audited ones. `boot.img` and `images/android-rootfs.img` are
-unchanged from the published v0.1.6-beta asset, but `rootfs.img.gz` now differs: the device
+unchanged from the published v0.1.7-beta asset, but `rootfs.img.gz` now differs: the device
 tarball (`device_sakura.tar.xz`) is integrated into the rootfs at build time, so the rootfs
-image carries the kernel modules and the UBports overlay store at `/opt/halium-overlay`.
-The installer itself does not extract the tarball at install time.
+image carries the kernel modules and the UBports overlay store at `/opt/halium-overlay`
+(`/opt/halium-overlay/lib/modules/<kernel-version>/...`). The installer itself does not
+extract the tarball at install time.
 
 | Entry in the zip | Bytes | Becomes / what it is |
 | --- | --- | --- |
@@ -125,8 +130,8 @@ The installer itself does not extract the tarball at install time.
 Sanity-check a download before flashing:
 
 ```bash
-sha256sum -c sakura-ut24.04-halium9-v0.1.6-*.zip.sha256
-unzip -l sakura-ut24.04-halium9-v0.1.6-*.zip   # six entries, sizes as above
+sha256sum -c sakura-ut24.04-halium9-v0.1.8-*.zip.sha256
+unzip -l sakura-ut24.04-halium9-v0.1.8-*.zip   # entries, sizes as above
 ```
 
 ## 6. First boot
