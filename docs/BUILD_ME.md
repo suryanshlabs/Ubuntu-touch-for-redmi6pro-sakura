@@ -122,7 +122,7 @@ Downloads:
 | File | Size | What it is |
 | --- | --- | --- |
 | `ota/ubuntu-touch-android9plus-rootfs-arm64.tar.gz` | ~927 MiB | Ubuntu Touch 24.04 rootfs, arm64, `android9plus` |
-| `ota/halium_halium_arm64.tar.xz` | ~137 MiB | Halium 10.0 generic arm64 GSI (`android-rootfs.img`) |
+| `ota/halium9-system.img` | ~526 MiB | Halium 9.0 generic arm64 GSI (Android 9 / SDK 28), an Android sparse image; `build-zip.sh` expands it with `simg2img` |
 
 ### 5. rootfs.img
 

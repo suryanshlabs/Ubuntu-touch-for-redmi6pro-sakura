@@ -79,7 +79,14 @@ check_url() {
 }
 check_url "${deviceinfo_prebuilt_boot_ramdisk_source:-}" "halium boot ramdisk"
 check_url "${ROOTFS_URL:-https://ci.ubports.com/job/ubuntu-touch-rootfs/job/ubports%2F24.04-2.x/lastStableBuild/artifact/ubuntu-touch-android9plus-rootfs-arm64.tar.gz}" "ubuntu touch rootfs"
-check_url "${GSI_URL:-https://ci.ubports.com/job/UBportsCommunityPortsJenkinsCI/job/ubports%2Fporting%2Fcommunity-ports%2Fjenkins-ci%2Fgeneric_arm64/job/halium-10.0/lastSuccessfulBuild/artifact/halium_halium_arm64.tar.xz}" "halium 10 gsi"
+check_url "${GSI_URL:-https://mirrors.lolinet.com/firmware/halium/ubport/system.img}" "halium 9 gsi"
+
+# The Halium 9 GSI ships as an Android sparse image; build-zip.sh expands it with simg2img.
+if command -v simg2img >/dev/null 2>&1; then
+    ok "simg2img present (needed to expand the Halium 9 GSI)"
+else
+    warn "simg2img not installed - 'assemble flashable zip' will fail (apt: android-sdk-libsparse-utils)"
+fi
 
 echo "==> port-root overlay"
 # build-tarball-mainline.sh runs `cp -av overlay/* "$dir/"` unconditionally, so the

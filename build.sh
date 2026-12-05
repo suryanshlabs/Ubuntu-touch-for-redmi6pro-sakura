@@ -122,6 +122,20 @@ echo "==> Preparing kernel sources (clone-only pass)"
 # 2. merge the Halium kernel config fragment into the device defconfig.
 "$ROOT/scripts/prepare-kernel-config.sh" "$BUILD_DIR"
 
+# 2b. instantiate the pstore region the vendor DTS reserves, so a boot that dies before
+#     userspace still leaves a kernel log behind (docs/BOOT_LOG_COLLECTION.md).
+"$ROOT/scripts/patch-kernel-dts.sh" "$BUILD_DIR"
+
+# 2c. install the initramfs overlay that copies those pstore records to /data on the next
+#     boot. make-bootimage.sh appends <build-tools>/ramdisk-overlay to the boot ramdisk.
+rm -rf "$BUILD_TOOLS_DIR/ramdisk-overlay"
+if [ -d "$ROOT/device/ramdisk-overlay" ]; then
+    cp -a "$ROOT/device/ramdisk-overlay" "$BUILD_TOOLS_DIR/ramdisk-overlay"
+    find "$BUILD_TOOLS_DIR/ramdisk-overlay" -type f -exec chmod 0644 {} +
+    chmod 0755 "$BUILD_TOOLS_DIR/ramdisk-overlay/scripts/local-bottom/sakura-pstore"
+    echo "==> Installed the initramfs overlay (pstore log capture)"
+fi
+
 # 3. Build the kernel from scratch, every time. CI caches workdir/downloads between runs,
 #    so a KERNEL_OBJ with pre-built objects and a stale .config/auto.conf survives; make
 #    then finds nothing to do and the old objects - compiled with the stock LineageOS

@@ -1,0 +1,37 @@
+#!/bin/sh
+#
+# Copy the previous boot's pstore/ramoops records to /data/pstore-logs.
+#
+# Runs from /scripts/local-bottom, i.e. at the end of the Halium initramfs' mountroot():
+# ${rootmnt} is the Ubuntu Touch rootfs and ${rootmnt}/userdata is the mounted /data
+# partition, so this is the first moment a persistent, recovery-readable place exists.
+#
+# ramoops keeps the kernel console, dmesg and pmsg of the *previous* boot in a reserved RAM
+# region (see scripts/patch-kernel-dts.sh). On a phone that never reaches userspace this is
+# the only boot log that exists, and it can be pulled from TWRP/OrangeFox as
+# /data/pstore-logs without booting Ubuntu Touch at all.
+#
+# Never fails the boot: every step is best-effort.
+
+[ -d /sys/fs/pstore ] || exit 0
+
+# Nothing to save (clean boot, or the region did not survive).
+[ -n "$(ls -A /sys/fs/pstore 2>/dev/null)" ] || exit 0
+[ -n "${rootmnt:-}" ] || exit 0
+[ -d "${rootmnt}/userdata" ] || exit 0
+
+DEST="${rootmnt}/userdata/pstore-logs"
+mkdir -p "$DEST" 2>/dev/null || exit 0
+
+if cp -a /sys/fs/pstore/. "$DEST"/ 2>/dev/null; then
+    {
+        echo "saved: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        echo "cmdline: $(cat /proc/cmdline)"
+        echo "kernel: $(cat /proc/version)"
+        echo "files:"
+        ls -l "$DEST"
+    } > "$DEST/boot-info.txt" 2>/dev/null
+    echo "initrd: saved pstore logs to /userdata/pstore-logs" > /dev/kmsg || true
+fi
+
+exit 0

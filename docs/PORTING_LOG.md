@@ -502,3 +502,128 @@ Still open, and not fixed by a config option:
   link against the vendor HALs even with a correct kernel. Check before the next flash:
   `adb shell getprop ro.vendor.build.version.release` (expect `10`).
 * nothing here has been booted on hardware yet.
+
+### v0.1.5 - auditing the boot chain instead of the kernel config
+
+v0.1.4 proved the kernel *configuration* was right. That was never the same thing as the
+kernel being able to boot a Linux userspace on this phone, so this release stops looking at
+config options and walks the boot chain end to end: bootloader -> kernel -> Halium initramfs
+-> `/data/rootfs.img` -> Lomiri.
+
+**What was checked and cleared first**, so the fixes below are not guesses:
+
+* **Kernel config** - `autoconf.h`, `vmlinux` symbols and the embedded image config all
+  agree, and `scripts/verify-kernel-config.sh` passes all 25 checks on the shipped v0.1.4
+  boot image. Not the problem (v0.1.4 section above).
+* **Appended device tree** - the suspicion that a clean build produces `Image.gz-dtb`
+  without any DTB (`arch/arm64/boot/Makefile` resolves `DTB_OBJS` with a parse-time
+  `$(shell find)`, so a first build could concatenate only `Image.gz`) does **not** apply to
+  the released image. Checked the v0.1.4 `out/boot.img` from run 47410822968: gzip member is
+  33,935,872 bytes of `Image` followed by 567,493 bytes of two valid DTBs
+  (`msm8953-qrd-sku3-sakura` with `qcom,board-id = <0x1000b 0>` and `...-daisy`). The
+  bootloader gets a matching device tree.
+* **Initramfs and rootfs layout** - the shipped ramdisk is the stock
+  `initrd.img-touch-arm64` (4,106,247 bytes, byte-identical to the download), and
+  `scripts/halium`'s `identify_file_layout`/`identify_android_image` look exactly where
+  `installer/.../update-binary` writes (`/data/rootfs.img`, `/data/android-rootfs.img`).
+  Layout matches.
+* **Install/logging path** - the installer writes both images and the manifest, streams from
+  the zip, and syncs. No defect found.
+
+**Root cause 1 - the kernel had no console, so the Halium hand-off could not happen.**
+
+`sakura_defconfig` contains `# CONFIG_VT is not set` (an Android kernel does not need virtual
+terminals), and `device/halium.config` never turned it on. With VT disabled:
+
+* `console=tty0` in `deviceinfo_kernel_cmdline` names a device the kernel does not have. No
+  framebuffer console exists either (`FRAMEBUFFER_CONSOLE` depends on `VT`), so the panel
+  keeps showing whatever the bootloader drew - precisely the "stuck on the MI logo" report,
+  even if the kernel is alive and working.
+* `/dev/console` (5:1) has no tty driver behind it. `tty_lookup_driver()` in
+  `drivers/tty/tty_io.c` handles that device by calling `console_device()`; the only
+  registered console is the earlycon, which is flagged `CON_BOOT` and has no `.device`
+  callback, so `console_device()` returns NULL and `open()` fails with `ENODEV`.
+* The Halium initramfs ends with
+  `exec run-init ${drop_caps} ${rootmnt} ${init} <${rootmnt}/dev/console >${rootmnt}/dev/console 2>&1`.
+  That redirect cannot be opened in this state, so the hand-off to the real `/sbin/init`
+  never runs, the script falls through to its own `panic`, and `panic` cannot even open
+  `tty1`. Cost of that failure mode: a phone that sits on the logo and produces no log
+  anywhere, which is exactly what every release did.
+
+**Fixed:** `device/halium.config` now sets `CONFIG_VT`, `CONFIG_VT_CONSOLE`,
+`CONFIG_FRAMEBUFFER_CONSOLE`, `FRAMEBUFFER_CONSOLE_DETECT_PRIMARY` and `FONT_8x16`, and
+`scripts/verify-kernel-config.sh` refuses a build without them (28 checks now). A side
+effect that matters for bring-up: the kernel and initramfs messages are visible on the
+panel from now on, and the initramfs' panic shell can actually open.
+
+**Root cause 2 - the wrong Halium generation for this device's vendor partition.**
+
+The zip shipped the Halium 10 arm64 GSI. Unpacked, its `android-rootfs.img` reports
+`ro.build.version.sdk=29` / `ro.build.version.release=10`. sakura's last official firmware is
+MIUI V12.0.4.0.PDMMIXM, which is **Android 9 / SDK 28** - there is no Android 10 vendor for
+this device. Halium's own rule is that the generation follows the vendor partition
+(`docs.halium.org`, "Get Halium source": Android 10 -> `halium-10.0`, Android 9 ->
+`halium-9.0`), and a SDK 29 system image cannot link against SDK 28 vendor HALs. The one
+public, verified working sakura port (`gitlab.com/xiaomi-redmi-6-pro/xiaomi-sakura`, boots
+into Lomiri) is **Halium 9 + generic GSI, Android 9 vendor, `/data/rootfs.img` +
+`/data/android-rootfs.img`** - the same install layout this port uses.
+
+**Fixed:** `deviceinfo_halium_version="9"`, the GSI comes from the `halium-9.0` CI job, the
+packaged name is `...-halium9-...`, and the docs/release notes say Android 9 firmware is
+required. The 24.04 rootfs stays `ubuntu-touch-android9plus-rootfs-arm64.tar.gz`, which is
+the correct rootfs for Android 9+.
+
+**Also aligned with the stock boot image** (from the working port's `deviceinfo`, which
+documents its values as taken from the stock `boot.img`):
+
+| key | v0.1.4 | v0.1.5 |
+| --- | --- | --- |
+| `deviceinfo_flash_offset_second` | `0x00000000` | `0x00f00000` |
+| `deviceinfo_bootimg_os_version` / patch | `10` / `2021-07-01` | `9` / `2020-09-01` |
+| cmdline | no `firmware_class.path` | `firmware_class.path=/vendor/firmware_mnt/image` |
+| cmdline `loop.max_part` | `16` | `7` |
+
+`second_addr` with offset 0 computes to the kernel load address (`0x80000000`) instead of
+`0x80f00000`; no stock sakura image does that. Without `firmware_class.path` the kernel
+cannot load `adreno`, `wcnss` and friends from the vendor partition even after userspace
+starts.
+
+**Diagnostics added, because this device gives us nothing to look at:**
+
+* `scripts/patch-kernel-dts.sh` appends a `ramoops@9ff00000` node to the sakura `.dts`. The
+  vendor tree already reserves that 1 MiB (`pstore_reserve_mem` in
+  `arch/arm64/boot/dts/qcom/sakura/sakura-general.dtsi`) but nothing consumed it, so
+  `CONFIG_PSTORE=y` + `CONFIG_PSTORE_RAM=y` had no backing device and `/sys/fs/pstore` was
+  always empty. Kernel console, dmesg and pmsg now survive a crash or reboot.
+* `device/ramdisk-overlay/scripts/local-bottom/sakura-pstore` copies those records to
+  `/data/pstore-logs` at the end of the initramfs' `mountroot()`, the first point where
+  `/data` is mounted. The next boot therefore leaves the previous boot's kernel log in a
+  place TWRP/OrangeFox can read: see `docs/BOOT_LOG_COLLECTION.md`.
+* The build installs that overlay into the build tools' `ramdisk-overlay/` and `build.sh`
+  fails if it is missing.
+
+**What is still not known:** whether one of these two defects is *the* thing that stopped
+your particular boot, and where exactly it stopped. Both independently prevent a UI from
+appearing, and both are fixed here, but that is a conclusion about the artifacts, not about
+your phone. No hardware was available for this release and nothing is claimed to boot. The
+next failure - if there is one - will be visible on the panel and retrievable from
+`/data/pstore-logs`; `docs/BOOT_LOG_COLLECTION.md` has the exact commands.
+
+**Where the Halium 9 GSI comes from.** UBports' Jenkins no longer builds generic
+`halium-9.0` images - the folder now lists only `halium-10.0`, `-11`, `-12`, `-13`, `-14`
+and `-16`, so the URL this port used for Halium 10 has no Halium 9 equivalent (verified:
+`halium-9.0` under `generic_arm64` returns 404). The GSI is therefore the long-standing
+community mirror of the ubports Halium 9 image,
+`https://mirrors.lolinet.com/firmware/halium/ubport/system.img` (551,903,440 bytes,
+sha256 `a1fb957433eba8f5fe59ac46c3dc8edc1c6f43e90b272035b455499d05f11899`), which identifies
+itself as `halium/lineage_ubport/ubport:9/PQ3A.190801.002/76:userdebug/test-keys`,
+`ro.build.version.sdk=28`, with `init.halium.rc` present. The checksum is pinned in
+`scripts/fetch-prebuilts.sh`, so a changed file fails the build instead of shipping.
+
+That image is an **Android sparse image**, not a mountable ext4 image: the kernel cannot
+loop-mount it, and the Halium initramfs mounts `/data/android-rootfs.img` with
+`mount -o loop`. `scripts/build-zip.sh` now detects the sparse magic (`0xED26FF3A`), expands
+it with `simg2img` and refuses to package unless the result carries the ext superblock magic
+(`0x53EF` at offset 1080). Verified locally on the pinned download: sparse header says
+638,222,336 bytes in 15 chunks, and the expanded image is `Linux rev 1.0 ext2 filesystem
+data ... (extents)` with the ext magic in place.

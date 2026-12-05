@@ -1,17 +1,28 @@
 # Ubuntu Touch for Redmi 6 Pro (sakura)
 
-A community Ubuntu Touch 24.04 (Halium 10) port for the **Xiaomi Redmi 6 Pro — codename
+A community Ubuntu Touch 24.04 (Halium 9) port for the **Xiaomi Redmi 6 Pro — codename
 `sakura`**, delivered as an **OrangeFox / TWRP flashable zip**.
 
-> **Status: builds and flashes, does not boot yet.** Every release so far installs and then
-> stops on the Xiaomi MI logo. v0.1.4-beta settles one question and one only: the kernel
-> **is** configured correctly - it contains devtmpfs, overlayfs, user namespaces, cgroups,
-> veth and SysV IPC, and the build now *fails* unless all 25 options are present in the
-> compiled `vmlinux` *and* in the config embedded in the packaged boot image. Earlier audits
-> said otherwise because this vendor kernel hardcodes `/proc/config.gz` to a different
-> defconfig file; that is fixed too, so the kernel reports its real config on device. The
-> MI-logo hang is therefore **not** a kernel-config problem, and its cause is still open.
-> See [docs/PORTING_LOG.md](docs/PORTING_LOG.md) for what is verified and what is not.
+> **Status: builds and flashes, has not booted yet.** Every release so far installs and then
+> stops on the Xiaomi MI logo. v0.1.5 fixes the two defects an audit of the boot chain found,
+> both of which independently stop this port before a UI can appear:
+>
+> 1. **The kernel had no console.** `sakura_defconfig` ships `# CONFIG_VT is not set`, so
+>    `console=tty0` was ignored, the panel kept whatever the bootloader drew (the MI logo),
+>    and `/dev/console` had no tty driver behind it - the Halium initramfs' final
+>    `run-init ... <dev/console` hand-off cannot work in that state. VT and the framebuffer
+>    console are now on and the build fails without them.
+> 2. **Wrong Halium generation.** The port shipped a Halium 10 / Android 10 (SDK 29) GSI, but
+>    sakura's last firmware is Android 9 (SDK 28). Halium 9 is the correct generation; it is
+>    what ships now.
+>
+> The boot image also instantiates the pstore/ramoops region the vendor DTS reserves but
+> never used, and the initramfs copies the records to `/data/pstore-logs`, so the next failed
+> boot leaves a kernel log that can be read from recovery:
+> [docs/BOOT_LOG_COLLECTION.md](docs/BOOT_LOG_COLLECTION.md).
+>
+> Nothing has been booted on hardware yet, and no release is claimed to boot. See
+> [docs/PORTING_LOG.md](docs/PORTING_LOG.md) for the evidence and what is still unverified.
 
 ---
 
@@ -35,7 +46,7 @@ Full research, sources and decisions: [RESEARCH.md](RESEARCH.md).
 
 | Piece | Choice | Why |
 | --- | --- | --- |
-| Halium version | **10.0** (Android 10) | LineageOS 17.1 is the best-maintained sakura base and matches the Android 10 vendor blobs |
+| Halium version | **9.0** (Android 9) | sakura's last firmware (MIUI V12.0.4.0.PDMMIXM) is Android 9 / SDK 28, and Halium's generation follows the vendor partition; the one verified working sakura port is Halium 9 |
 | Ubuntu Touch release | **24.04-2.x** (Noble) | current stable series |
 | Kernel | 4.9, `mahajant99/kernel_xiaomi_msm8953`, branch `lineage-17.1` | the tree the sakura device trees build against |
 | Build method | Standalone kernel (UBports `halium-generic-adaptation-build-tools`) | 20-30 GB and one CI runner; a full Halium tree needs 60-120 GB |
@@ -56,8 +67,8 @@ git tag v0.1.0 && git push origin v0.1.0    # build + GitHub Release
 
 `.github/workflows/build.yml` installs the dependencies, runs `./scripts/preflight.sh`
 (seconds; validates `deviceinfo`, the download URLs and every script), runs `./build.sh`
-(kernel + boot image), downloads the UT rootfs and the Halium 10 GSI, builds `rootfs.img`,
-and packages `dist/sakura-ut24.04-halium10-v*.zip` together with its `.sha256` and
+(kernel + boot image), downloads the UT rootfs and the Halium 9 GSI, builds `rootfs.img`,
+and packages `dist/sakura-ut24.04-halium9-v*.zip` together with its `.sha256` and
 `.buildinfo`. If the clang toolchain cannot build the kernel, the workflow retries the
 build with the GCC 4.9 prebuilts instead of failing.
 
@@ -67,15 +78,16 @@ Local build, with the exact apt packages and the expected output of each step:
 ```bash
 ./scripts/preflight.sh                  # validate config/URLs/scripts first
 ./build.sh                              # kernel + boot.img + device tarball
-./scripts/fetch-prebuilts.sh            # rootfs (927 MiB) + Halium 10 GSI (137 MiB)
+./scripts/fetch-prebuilts.sh            # rootfs (927 MiB) + Halium 9 GSI (~137 MiB)
 sudo -E ./scripts/make-rootfs-image.sh  # ext4 rootfs image + device overlay
 ./scripts/build-zip.sh                  # -> dist/*.zip
 ```
 
 ## Install
 
-Requirements: unlocked bootloader, OrangeFox/TWRP for sakura, Android 10 firmware installed,
-`/data` formatted ext4 and not encrypted, ~7 GB free in `/data`.
+Requirements: unlocked bootloader, OrangeFox/TWRP for sakura, **Android 9 firmware** installed
+(MIUI V12.0.4.0.PDMMIXM or any ROM with `ro.vendor.build.version.sdk=28`), `/data` formatted
+ext4 and not encrypted, ~7 GB free in `/data`.
 
 The installer backs up the Android boot image to
 `/sdcard/sakura-ut-backup/boot-stock.img` before touching anything, so the phone can always
@@ -105,7 +117,7 @@ has run and someone flashes it.
 .
 ├── README.md                     this file
 ├── RESEARCH.md                   specs, Halium choice, sources, sizes, hurdles
-├── deviceinfo                    Halium build config (sakura, Halium 10, arm64)
+├── deviceinfo                    Halium build config (sakura, Halium 9, arm64)
 ├── build.sh                      wrapper around the UBports build tools
 ├── .github/workflows/build.yml   CI: build -> zip -> artifacts / GitHub Release
 ├── .gitlab-ci.yml                UBports shared pipeline (optional)

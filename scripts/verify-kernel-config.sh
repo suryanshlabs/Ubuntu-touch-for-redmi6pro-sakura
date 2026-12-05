@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Assert that a kernel config really contains the options a Halium 10 / Ubuntu Touch
+# Assert that a kernel config really contains the options a Halium 9 / Ubuntu Touch
 # userspace needs, and fail loudly when it does not.
 #
 # Why this exists: releases v0.1.0 - v0.1.2 shipped a boot image built from the stock
@@ -61,7 +61,12 @@ fi
 
 # Every option here has a reason; the first group is what the Halium initramfs and the
 # Ubuntu Touch root filesystem need before userspace can exist at all.
+# Console: see device/halium.config. Without VT the Halium initramfs cannot open
+# /dev/console for the run-init hand-off, and the panel keeps the bootloader's logo.
 REQUIRED=(
+    CONFIG_VT=y
+    CONFIG_VT_CONSOLE=y
+    CONFIG_FRAMEBUFFER_CONSOLE=y
     CONFIG_DEVTMPFS=y
     CONFIG_DEVTMPFS_MOUNT=y
     CONFIG_TMPFS=y

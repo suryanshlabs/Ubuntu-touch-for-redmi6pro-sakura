@@ -1,6 +1,6 @@
 name: build-ubuntu-touch-sakura
 
-# Builds the Halium 10 kernel + boot image, assembles the flashable recovery zip and
+# Builds the Halium 9 kernel + boot image, assembles the flashable recovery zip and
 # publishes it. Every push builds; a tag (v*) or a manual run with release_tag also
 # creates a GitHub Release with the zip, its sha256 and its buildinfo attached.
 
@@ -17,7 +17,12 @@ on:
       port_version:
         description: 'Port version embedded in the artifact name'
         required: false
-        default: '0.1.4'
+        default: '0.1.5'
+      build_only:
+        description: 'Build and upload artifacts without creating or updating any release'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write
@@ -27,7 +32,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  PORT_VERSION: ${{ inputs.port_version || '0.1.4' }}
+  PORT_VERSION: ${{ inputs.port_version || '0.1.5' }}
 
 jobs:
   build:
@@ -90,7 +95,7 @@ jobs:
           ./scripts/verify-kernel-config.sh
           workdir/downloads/KERNEL_OBJ/include/generated/autoconf.h
 
-      - name: Fetch Ubuntu Touch rootfs and Halium 10 GSI
+      - name: Fetch Ubuntu Touch rootfs and Halium 9 GSI
         run: ./scripts/fetch-prebuilts.sh
 
       - name: Build rootfs.img
@@ -131,7 +136,7 @@ jobs:
       # Tagged pushes create a versioned release; a normal push keeps a rolling
       # "continuous-build" release updated with the newest zip.
       - name: Publish release
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && !inputs.build_only
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.release_tag || 'continuous-build' }}
@@ -142,7 +147,7 @@ jobs:
           # rolling continuous-build entry.
           prerelease: ${{ !startsWith(github.ref, 'refs/tags/v') || contains(github.ref_name, '-') }}
           body: |
-            Ubuntu Touch 24.04 (Halium 10, arm64) for Xiaomi Redmi 6 Pro (`sakura`).
+            Ubuntu Touch 24.04 (Halium 9, arm64) for Xiaomi Redmi 6 Pro (`sakura`).
 
             Build commit: `${{ github.sha }}`
 
@@ -155,8 +160,10 @@ jobs:
             `/data/rootfs.img` only because sakura's 3.0 GiB system partition cannot hold it.
             Nothing is written to `/system`.
 
-            Requirements: unlocked bootloader, OrangeFox/TWRP for sakura, Android 10 firmware,
-            `/data` ext4 and unencrypted, ~7 GB free in `/data`.
+            Requirements: unlocked bootloader, OrangeFox/TWRP for sakura, **Android 9 firmware**
+            (MIUI V12.0.4.0.PDMMIXM or any ROM whose vendor partition is SDK 28 - check with
+            `adb shell getprop ro.vendor.build.version.sdk`), `/data` ext4 and unencrypted,
+            ~7 GB free in `/data`.
 
             The boot image in this zip is written **unpadded** (~20 MB). Earlier builds padded it
             to the 64 MiB the device tree declares, which some sakura units reject as too large
@@ -171,20 +178,28 @@ jobs:
             **Status: untested on hardware.** No one has booted this image on a real phone yet.
             v0.1.0 - v0.1.2 install and then stop on the Xiaomi MI logo.
 
-            This build settles what that is *not*: the kernel is configured correctly. This tree
-            hardcodes the kernel's embedded config (`/proc/config.gz`, and what `extract-ikconfig`
-            reads back out of a boot image) to `sakura-perf_defconfig` instead of the config that
-            is actually built, which is why earlier audits reported the Halium options missing.
-            That is patched here, and the build now refuses to package unless all 25 options are
-            present in `include/generated/autoconf.h`, in the symbols of the compiled `vmlinux`,
-            and in the config embedded in the final `Image.gz-dtb`.
+            This build fixes the two defects found by auditing the boot chain itself:
 
-            The MI-logo hang is therefore still unexplained; see `docs/PORTING_LOG.md`.
+            1. **No console at all.** `sakura_defconfig` ships `# CONFIG_VT is not set`, so
+               `console=tty0` did nothing, the panel kept the bootloader's logo, and
+               `/dev/console` had no tty driver behind it - the Halium initramfs' final
+               `run-init ... <dev/console` hand-off cannot run in that state. VT and the
+               framebuffer console are now enabled, and the build fails if they are missing.
+            2. **Wrong Halium generation.** The zip shipped a Halium 10 / Android 10 (SDK 29) GSI
+               while sakura's vendor partition is Android 9 (SDK 28). Halium 9 is the correct
+               generation for this device, and now what is packaged.
+
+            The boot image also carries a ramoops/pstore node now (the vendor DTS reserves the
+            region but nothing consumed it), and the initramfs copies those records to
+            `/data/pstore-logs` on the next boot - so even a boot that never reaches userspace
+            leaves a readable kernel log. See `docs/BOOT_LOG_COLLECTION.md`.
+
+            See `docs/PORTING_LOG.md`, v0.1.5, for the evidence and what is still unverified.
 
             Verify before flashing:
 
             ```bash
-            sha256sum -c sakura-ut24.04-halium10-*.zip.sha256
+            sha256sum -c sakura-ut24.04-halium9-*.zip.sha256
             ```
           files: |
             dist/*.zip

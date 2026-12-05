@@ -6,7 +6,7 @@
 #   out/boot.img or workdir/tmp/partitions/boot.img   Halium boot image  (./build.sh)
 #   out/device_sakura.tar.xz                          device tarball     (./build.sh)
 #   out/rootfs.img.gz                                 UT rootfs image    (scripts/make-rootfs-image.sh)
-#   ota/halium_halium_arm64.tar.xz                    Halium 10 GSI      (scripts/fetch-prebuilts.sh)
+#   ota/halium9-system.img                            Halium 9 GSI       (scripts/fetch-prebuilts.sh)
 #   installer/META-INF/...                            installer logic
 #
 # Output:
@@ -22,10 +22,10 @@ cd "$ROOT"
 OUT_DIR="${OUT_DIR:-$ROOT/out}"
 WORKDIR="${WORKDIR:-$ROOT/workdir}"
 DIST_DIR="${DIST_DIR:-$ROOT/dist}"
-PORT_VERSION="${PORT_VERSION:-0.1.3}"
+PORT_VERSION="${PORT_VERSION:-0.1.5}"
 DEVICE="sakura"
 UT_RELEASE="ut24.04"
-HALIUM="halium10"
+HALIUM="halium9"
 
 # Upper bound from the Android device tree (BOARD_BOOTIMAGE_PARTITION_SIZE := 67108864).
 # The image is NOT padded up to it: on real sakura units the boot partition can be smaller
@@ -51,7 +51,7 @@ ZIP_NAME="${DEVICE}-${UT_RELEASE}-${HALIUM}-v${PORT_VERSION}-${BUILD_DATE}-${GIT
 TARGET="$DIST_DIR/$ZIP_NAME"
 
 ROOTFS_GZ="${ROOTFS_GZ:-$OUT_DIR/rootfs.img.gz}"
-GSI_TAR="${GSI_TAR:-$ROOT/ota/halium_halium_arm64.tar.xz}"
+GSI_IMG="${GSI_IMG:-$ROOT/ota/halium9-system.img}"
 DEVICE_TAR="${DEVICE_TAR:-$OUT_DIR/device_sakura.tar.xz}"
 
 fail() { echo "build-zip: $*" >&2; exit 1; }
@@ -65,7 +65,7 @@ if [ -z "$BOOT_IMG" ]; then
 fi
 [ -n "$BOOT_IMG" ] && [ -s "$BOOT_IMG" ] || fail "boot.img not found (run ./build.sh first)"
 [ -s "$ROOTFS_GZ" ] || fail "missing $ROOTFS_GZ (run scripts/make-rootfs-image.sh)"
-[ -s "$GSI_TAR" ]   || fail "missing $GSI_TAR (run scripts/fetch-prebuilts.sh)"
+[ -s "$GSI_IMG" ]   || fail "missing $GSI_IMG (run scripts/fetch-prebuilts.sh)"
 [ -s "$DEVICE_TAR" ] || fail "missing $DEVICE_TAR (run ./build.sh first)"
 
 STAGE="$(mktemp -d /tmp/sakura-zip.XXXXXX)"
@@ -88,18 +88,25 @@ if [ "$BOOT_BYTES" -gt "$BOOT_PARTITION_SIZE" ]; then
 fi
 echo "==> boot.img: $BOOT_BYTES bytes, written unpadded (boot partition upper bound $BOOT_PARTITION_SIZE)"
 
-echo "==> Unpacking Halium 10 GSI"
-tar -xJf "$GSI_TAR" -C "$STAGE/images"
-# The CI artifact keeps the image at system/var/lib/lxc/android/android-rootfs.img;
-# older artifacts use system.img at the top level. Search the whole tree.
-ANDROID_ROOTFS="$(find "$STAGE/images" -type f \( -name 'android-rootfs.img' -o -name 'system.img' \) | head -n1)"
-[ -n "$ANDROID_ROOTFS" ] || fail "no android-rootfs.img/system.img inside $GSI_TAR"
-mv -f "$ANDROID_ROOTFS" "$STAGE/images/android-rootfs.img"
-# Drop the rest of the GSI tree (partitions/, system/var/lib/lxc/...): the installer only
-# needs the image itself.
-find "$STAGE/images" -mindepth 1 -maxdepth 1 ! -name 'android-rootfs.img' -exec rm -rf {} +
+echo "==> Preparing the Halium 9 GSI"
+# The Halium 9 GSI is distributed as an Android sparse image (magic 0xED26FF3A). The kernel
+# cannot loop-mount a sparse image, and the Halium initramfs mounts /data/android-rootfs.img
+# with `mount -o loop`, so it has to be expanded to the raw ext4 image first.
+if [ "$(od -An -tx1 -N4 "$GSI_IMG" | tr -d ' \n')" = "3aff26ed" ]; then
+    command -v simg2img >/dev/null 2>&1 \
+        || fail "$GSI_IMG is a sparse image and simg2img is missing (apt: android-sdk-libsparse-utils)"
+    echo "    sparse image: converting to raw with simg2img"
+    simg2img "$GSI_IMG" "$STAGE/images/android-rootfs.img" || fail "simg2img failed on $GSI_IMG"
+else
+    cp -f "$GSI_IMG" "$STAGE/images/android-rootfs.img"
+fi
+# 0x53EF at offset 1080 is the ext2/3/4 superblock magic; a sparse image or a truncated
+# download would not have it and would fail to mount on the phone.
+if [ "$(od -An -tx1 -j1080 -N2 "$STAGE/images/android-rootfs.img" | tr -d ' \n')" != "53ef" ]; then
+    fail "$STAGE/images/android-rootfs.img is not an ext filesystem (bad GSI or bad conversion)"
+fi
 ANDROID_BYTES="$(stat -c%s "$STAGE/images/android-rootfs.img")"
-echo "    android-rootfs.img: $((ANDROID_BYTES / 1024 / 1024)) MiB"
+echo "    android-rootfs.img: $((ANDROID_BYTES / 1024 / 1024)) MiB (raw ext4, from $(basename "$GSI_IMG"))"
 
 cp -f "$ROOTFS_GZ" "$STAGE/images/rootfs.img.gz"
 cp -f "$DEVICE_TAR" "$STAGE/device_${DEVICE}.tar.xz"

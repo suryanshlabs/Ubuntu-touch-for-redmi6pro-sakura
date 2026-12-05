@@ -4,6 +4,13 @@ Everything below was gathered while setting this port up. Every claim has a sour
 open question is marked. Nothing here is a promise that the port boots; see
 `docs/PORTING_LOG.md` for the current state.
 
+> **Correction (v0.1.5).** Sections 2-5 choose **Halium 10** on the assumption that sakura
+> runs an Android 10 vendor. That assumption is wrong: sakura's last official firmware is
+> MIUI V12.0.4.0.PDMMIXM, which is **Android 9 / SDK 28**, so the port is **Halium 9**. The
+> reasoning in the rest of this file (kernel tree, MSM8953 specifics, partition layout,
+> kernel options) still applies; only the Halium generation changes. See
+> `docs/PORTING_LOG.md`, v0.1.5, for the evidence.
+
 ---
 
 ## 1. Device
