@@ -22,7 +22,7 @@ cd "$ROOT"
 OUT_DIR="${OUT_DIR:-$ROOT/out}"
 WORKDIR="${WORKDIR:-$ROOT/workdir}"
 DIST_DIR="${DIST_DIR:-$ROOT/dist}"
-PORT_VERSION="${PORT_VERSION:-0.1.5}"
+PORT_VERSION="${PORT_VERSION:-0.1.6}"
 DEVICE="sakura"
 UT_RELEASE="ut24.04"
 HALIUM="halium9"
@@ -82,6 +82,10 @@ cp -f "$ROOT/installer/META-INF/com/google/android/updater-script" \
 chmod 755 "$STAGE/META-INF/com/google/android/update-binary"
 
 cp -f "$BOOT_IMG" "$STAGE/partitions/boot.img"
+# Refuse to package a boot image the kernel cannot boot a Linux userspace with, or one that
+# lost the pstore hook on the way through make-bootimage.sh.
+python3 "$ROOT/scripts/verify-bootimg.py" "$STAGE/partitions/boot.img" \
+    || fail "boot.img failed verification (see the checks above); not packaging it"
 BOOT_BYTES="$(stat -c%s "$STAGE/partitions/boot.img")"
 if [ "$BOOT_BYTES" -gt "$BOOT_PARTITION_SIZE" ]; then
     fail "boot.img is $BOOT_BYTES bytes, larger than the ${BOOT_PARTITION_SIZE} byte boot partition"

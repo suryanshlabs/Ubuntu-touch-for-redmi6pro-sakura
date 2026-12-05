@@ -126,15 +126,16 @@ echo "==> Preparing kernel sources (clone-only pass)"
 #     userspace still leaves a kernel log behind (docs/BOOT_LOG_COLLECTION.md).
 "$ROOT/scripts/patch-kernel-dts.sh" "$BUILD_DIR"
 
-# 2c. install the initramfs overlay that copies those pstore records to /data on the next
-#     boot. make-bootimage.sh appends <build-tools>/ramdisk-overlay to the boot ramdisk.
-rm -rf "$BUILD_TOOLS_DIR/ramdisk-overlay"
-if [ -d "$ROOT/device/ramdisk-overlay" ]; then
-    cp -a "$ROOT/device/ramdisk-overlay" "$BUILD_TOOLS_DIR/ramdisk-overlay"
-    find "$BUILD_TOOLS_DIR/ramdisk-overlay" -type f -exec chmod 0644 {} +
-    chmod 0755 "$BUILD_TOOLS_DIR/ramdisk-overlay/scripts/local-bottom/sakura-pstore"
-    echo "==> Installed the initramfs overlay (pstore log capture)"
+# 2c. the initramfs overlay that copies pstore records to /data on the next boot. The build
+#     tools' make-bootimage.sh merges ./ramdisk-overlay (it runs with the port root as cwd)
+#     into the boot ramdisk, so the directory has to exist here, not in the tools checkout.
+if [ ! -d "$ROOT/ramdisk-overlay/scripts/local-bottom" ]; then
+    echo "build.sh: $ROOT/ramdisk-overlay/scripts/local-bottom is missing" >&2
+    echo "build.sh: without it the pstore log capture hook is not in the boot ramdisk" >&2
+    exit 1
 fi
+chmod 0755 "$ROOT/ramdisk-overlay/scripts/local-bottom/sakura-pstore"
+echo "==> Initramfs overlay present (pstore log capture)"
 
 # 3. Build the kernel from scratch, every time. CI caches workdir/downloads between runs,
 #    so a KERNEL_OBJ with pre-built objects and a stale .config/auto.conf survives; make
@@ -195,6 +196,10 @@ fi
 mkdir -p "$ROOT/out"
 if [ -f "$BUILD_DIR/tmp/partitions/boot.img" ]; then
     cp -f "$BUILD_DIR/tmp/partitions/boot.img" "$ROOT/out/boot.img"
+    # The kernel checks above cannot see what make-bootimage.sh put into the ramdisk, so
+    # verify the finished image too: console, DTBs, embedded config and the pstore hook.
+    python3 "$ROOT/scripts/verify-bootimg.py" "$ROOT/out/boot.img" \
+        || { echo "==> out/boot.img failed verification; refusing to package it" >&2; exit 1; }
 fi
 
 echo

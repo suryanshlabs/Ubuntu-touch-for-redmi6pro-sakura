@@ -16,7 +16,7 @@
 # yet no node has compatible = "ramoops", so the driver never probes and /sys/fs/pstore
 # stays empty. This adds that node to the sakura .dts only (daisy shares the SoC, not the
 # reserved-memory layout). Kernel console output, dmesg and pmsg then survive a crash or a
-# reboot, and the initramfs overlay in device/ramdisk-overlay copies them to
+# reboot, and the initramfs overlay in ramdisk-overlay/ copies them to
 # /data/pstore-logs on the next boot so they can be pulled from recovery.
 #
 # Idempotent: the marker comment keeps a second run from adding the node twice.

@@ -88,6 +88,15 @@ else
     warn "simg2img not installed - 'assemble flashable zip' will fail (apt: android-sdk-libsparse-utils)"
 fi
 
+echo "==> initramfs overlay"
+# make-bootimage.sh merges ./ramdisk-overlay from the port root into the boot ramdisk; if it
+# is absent the pstore hook is silently left out of boot.img (that is what v0.1.5-beta did).
+if [ -x ramdisk-overlay/scripts/local-bottom/sakura-pstore ]; then
+    ok "ramdisk-overlay/scripts/local-bottom/sakura-pstore is present and executable"
+else
+    bad "ramdisk-overlay/scripts/local-bottom/sakura-pstore is missing or not executable"
+fi
+
 echo "==> port-root overlay"
 # build-tarball-mainline.sh runs `cp -av overlay/* "$dir/"` unconditionally, so the
 # directory must exist and contain at least one file.

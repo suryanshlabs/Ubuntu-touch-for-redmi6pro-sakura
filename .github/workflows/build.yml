@@ -17,7 +17,7 @@ on:
       port_version:
         description: 'Port version embedded in the artifact name'
         required: false
-        default: '0.1.5'
+        default: '0.1.6'
       build_only:
         description: 'Build and upload artifacts without creating or updating any release'
         type: boolean
@@ -32,7 +32,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  PORT_VERSION: ${{ inputs.port_version || '0.1.5' }}
+  PORT_VERSION: ${{ inputs.port_version || '0.1.6' }}
 
 jobs:
   build:
@@ -194,7 +194,14 @@ jobs:
             `/data/pstore-logs` on the next boot - so even a boot that never reaches userspace
             leaves a readable kernel log. See `docs/BOOT_LOG_COLLECTION.md`.
 
-            See `docs/PORTING_LOG.md`, v0.1.5, for the evidence and what is still unverified.
+            v0.1.5-beta shipped that kernel but not the log capture: its `boot.img` still carried
+            the stock 4,106,247-byte ramdisk untouched, because the overlay was merged from the
+            build tools' directory while `make-bootimage.sh` looks for it in the port root.
+            v0.1.6 merges `ramdisk-overlay/` from the port root and `scripts/verify-bootimg.py`
+            fails any boot image whose ramdisk lacks the hook.
+
+            See `docs/PORTING_LOG.md`, v0.1.5 and v0.1.6, for the evidence and what is still
+            unverified.
 
             Verify before flashing:
 

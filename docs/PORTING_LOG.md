@@ -583,10 +583,13 @@ documents its values as taken from the stock `boot.img`):
 | cmdline | no `firmware_class.path` | `firmware_class.path=/vendor/firmware_mnt/image` |
 | cmdline `loop.max_part` | `16` | `7` |
 
-`second_addr` with offset 0 computes to the kernel load address (`0x80000000`) instead of
-`0x80f00000`; no stock sakura image does that. Without `firmware_class.path` the kernel
-cannot load `adreno`, `wcnss` and friends from the vendor partition even after userspace
-starts.
+The `second_offset` row is bookkeeping only, and the v0.1.5 build proved it: the header it
+produced still has `second_addr = 0`. The `mkbootimg` fork this tooling uses only writes
+`second_addr` when a second-stage image is supplied, and a Halium boot image has none
+(`second_size = 0`). Setting the offset neither helps nor hurts - a header-v0 image with no
+second stage is expected to carry 0 there. The `firmware_class.path` change does matter:
+without it the kernel cannot load `adreno`, `wcnss` and friends from the vendor partition
+even after userspace starts.
 
 **Diagnostics added, because this device gives us nothing to look at:**
 
@@ -595,12 +598,14 @@ starts.
   `arch/arm64/boot/dts/qcom/sakura/sakura-general.dtsi`) but nothing consumed it, so
   `CONFIG_PSTORE=y` + `CONFIG_PSTORE_RAM=y` had no backing device and `/sys/fs/pstore` was
   always empty. Kernel console, dmesg and pmsg now survive a crash or reboot.
-* `device/ramdisk-overlay/scripts/local-bottom/sakura-pstore` copies those records to
+* `ramdisk-overlay/scripts/local-bottom/sakura-pstore` copies those records to
   `/data/pstore-logs` at the end of the initramfs' `mountroot()`, the first point where
   `/data` is mounted. The next boot therefore leaves the previous boot's kernel log in a
   place TWRP/OrangeFox can read: see `docs/BOOT_LOG_COLLECTION.md`.
-* The build installs that overlay into the build tools' `ramdisk-overlay/` and `build.sh`
-  fails if it is missing.
+* The overlay lives at the **port root**, because that is where the tools look: the build
+  scripts resolve `$HERE` from the current directory, and `build.sh` runs them from the port
+  root, so `make-bootimage.sh` merges `./ramdisk-overlay`, not `<build-tools>/ramdisk-overlay`.
+  `build.sh` refuses to build if the directory is missing.
 
 **What is still not known:** whether one of these two defects is *the* thing that stopped
 your particular boot, and where exactly it stopped. Both independently prevent a UI from
@@ -608,6 +613,26 @@ appearing, and both are fixed here, but that is a conclusion about the artifacts
 your phone. No hardware was available for this release and nothing is claimed to boot. The
 next failure - if there is one - will be visible on the panel and retrievable from
 `/data/pstore-logs`; `docs/BOOT_LOG_COLLECTION.md` has the exact commands.
+
+### v0.1.6 - what the v0.1.5-beta boot image actually contained
+
+v0.1.5-beta (commit `af43d1a`, run 47482810680, artifact 15917447414) was audited after it
+was built, and two things in it were wrong:
+
+* **The ramdisk was the untouched stock one.** `boot.img` carried exactly 4,106,247 bytes of
+  ramdisk - byte for byte the downloaded `initrd.img-touch-arm64` - so the pstore hook was
+  not in it. Cause: v0.1.5 copied `device/ramdisk-overlay` into the build-tools checkout, but
+  `make-bootimage.sh` looks for `$HERE/ramdisk-overlay` where `$HERE` is the directory the
+  tools were invoked from, i.e. the port root. The log line "Installed the initramfs overlay"
+  referred to a directory nothing reads. Fixed by moving the overlay to `ramdisk-overlay/` at
+  the port root; `build.sh` now fails if it is absent.
+* **`scripts/verify-bootimg.py` is new**, and it is what caught the above: it parses the
+  header, the cmdline, the appended DTBs, the embedded `IKCFG` config and the ramdisk, and
+  exits non-zero if the ramdisk does not contain `scripts/local-bottom/sakura-pstore`.
+
+The kernel half of v0.1.5-beta was correct and is unchanged: `Image` carries
+`CONFIG_VT=y`, `CONFIG_VT_CONSOLE=y`, `CONFIG_FRAMEBUFFER_CONSOLE=y` in its embedded config,
+and both appended DTBs are present, with the sakura one carrying the `ramoops` node.
 
 **Where the Halium 9 GSI comes from.** UBports' Jenkins no longer builds generic
 `halium-9.0` images - the folder now lists only `halium-10.0`, `-11`, `-12`, `-13`, `-14`

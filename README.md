@@ -5,7 +5,8 @@ A community Ubuntu Touch 24.04 (Halium 9) port for the **Xiaomi Redmi 6 Pro — 
 
 > **Status: builds and flashes, has not booted yet.** Every release so far installs and then
 > stops on the Xiaomi MI logo. v0.1.5 fixes the two defects an audit of the boot chain found,
-> both of which independently stop this port before a UI can appear:
+> and v0.1.6 puts the pstore log capture into the ramdisk that v0.1.5-beta shipped without.
+> Both defects independently stop this port before a UI can appear:
 >
 > 1. **The kernel had no console.** `sakura_defconfig` ships `# CONFIG_VT is not set`, so
 >    `console=tty0` was ignored, the panel kept whatever the bootloader drew (the MI logo),
