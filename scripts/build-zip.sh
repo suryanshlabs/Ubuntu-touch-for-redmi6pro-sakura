@@ -10,7 +10,7 @@
 #   installer/META-INF/...                            installer logic
 #
 # Output:
-#   dist/sakura-ut24.04-halium10-v<ver>-<date>-<sha>.zip
+#   dist/sakura-ut24.04-halium9-v<ver>-<date>-<sha>.zip
 #   dist/....zip.sha256
 #   dist/....buildinfo
 #

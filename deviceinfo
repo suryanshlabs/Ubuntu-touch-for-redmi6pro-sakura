@@ -57,8 +57,10 @@ deviceinfo_kernel_source_branch="lineage-17.1"
 # scripts/prepare-kernel-config.sh appends device/halium.config to this file before the build.
 deviceinfo_kernel_defconfig="sakura_defconfig"
 
-# LineageOS builds this kernel with clang; the build tools fetch the Halium 10
-# clang prebuilts (android10-gsi / r353983c) automatically.
+# LineageOS builds this kernel with clang; the build tools fetch the android10-gsi clang
+# prebuilts (r353983c) automatically. That name is the toolchain the 4.9 msm tree is built
+# with, not the Halium generation: sakura's vendor partition is Android 9, so the GSI is
+# Halium 9 (see the header of this file).
 # If that toolchain cannot build this tree, ./build.sh KERNEL_GCC=1 (or the CI
 # "GCC fallback" step) retries with the GCC 4.9 prebuilts instead.
 deviceinfo_kernel_clang_compile="true"
@@ -117,7 +119,9 @@ deviceinfo_bootimg_os_patch_level="2020-09-01"
 # partition, which made the padded v0.1.0 image fail to flash (docs/PORTING_LOG.md).
 # The recovery installer checks the real partition size before writing.
 
-# Halium 10 generic boot ramdisk (non-dynparts: sakura has dedicated system/vendor partitions)
+# Halium boot ramdisk from initramfs-tools-halium `continuous` (non-dynparts: sakura has
+# dedicated system/vendor partitions and no super partition). It mounts /data/rootfs.img and
+# /data/android-rootfs.img, i.e. the Halium 9 file layout.
 deviceinfo_prebuilt_boot_ramdisk_source="https://github.com/halium/initramfs-tools-halium/releases/download/continuous/initrd.img-touch-arm64"
 deviceinfo_ramdisk_compression="gzip"
 

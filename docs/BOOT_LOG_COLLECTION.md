@@ -73,8 +73,9 @@ ls -l /data/rootfs.img /data/android-rootfs.img /data/sakura-ubuntu-touch-build.
 cat /data/sakura-ubuntu-touch-build.prop
 ```
 
-`rootfs.img` should be 4,294,967,296 bytes, `android-rootfs.img` about 470-540 MiB, and the
-build property should name the version you flashed. A short or missing image is a different
+`rootfs.img` should be 4,294,967,296 bytes, `android-rootfs.img` 638,222,336 bytes (the
+Halium 9 GSI), and the build property should name the version you flashed
+(`sakura.build.halium=halium9` for v0.1.6-beta). A short or missing image is a different
 bug from a kernel that does not start.
 
 ---

@@ -9,12 +9,15 @@ https://github.com/mahajant99/kernel_xiaomi_msm8953   branch: lineage-17.1
 
 ## Why this tree
 
-* LineageOS 17.1 = Android 10 = the Halium 10 base, so the Android driver ABI matches the
-  Halium 10 GSI exactly.
+* It is the newest maintained tree for this SoC (`lineage-17.1`), but the **Halium
+generation does not come from the kernel tree**: it follows the vendor partition, which on
+  sakura is Android 9 / SDK 28. That is why this port ships a Halium 9 GSI even though the
+  kernel source is a LineageOS 17.1 tree.
 * It is the tree the sakura device trees are built against
   (`TARGET_KERNEL_SOURCE := kernel/xiaomi/msm8953`, `TARGET_KERNEL_CONFIG := sakura_defconfig`).
-* Kernel 4.9.x is supported by UBports' Halium 10 initramfs and by the Halium 10 clang
-  prebuilts (`android10-gsi` / `r353983c`).
+* Kernel 4.9.x is supported by the Halium initramfs (`initramfs-tools-halium`, `continuous`)
+  and by the clang prebuilts the build tools fetch (`android10-gsi` / `r353983c`, a toolchain
+  name, not a Halium generation).
 
 Alternatives considered and rejected are listed in `../RESEARCH.md`.
 

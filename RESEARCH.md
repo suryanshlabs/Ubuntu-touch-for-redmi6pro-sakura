@@ -8,8 +8,11 @@ open question is marked. Nothing here is a promise that the port boots; see
 > runs an Android 10 vendor. That assumption is wrong: sakura's last official firmware is
 > MIUI V12.0.4.0.PDMMIXM, which is **Android 9 / SDK 28**, so the port is **Halium 9**. The
 > reasoning in the rest of this file (kernel tree, MSM8953 specifics, partition layout,
-> kernel options) still applies; only the Halium generation changes. See
-> `docs/PORTING_LOG.md`, v0.1.5, for the evidence.
+> kernel options) still applies; only the Halium generation changes. The size and GSI rows
+> in §8 and the `halium-10.0` URLs in §5 are likewise the superseded plan: the shipped
+> package uses the Halium 9 GSI (638,222,336 bytes raw) and needs 5,728 MiB free in `/data`.
+> For the current package use `docs/INSTALL_ME.md`; see `docs/PORTING_LOG.md`, v0.1.5, for
+> the evidence.
 
 ---
 

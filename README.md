@@ -88,7 +88,8 @@ sudo -E ./scripts/make-rootfs-image.sh  # ext4 rootfs image + device overlay
 
 Requirements: unlocked bootloader, OrangeFox/TWRP for sakura, **Android 9 firmware** installed
 (MIUI V12.0.4.0.PDMMIXM or any ROM with `ro.vendor.build.version.sdk=28`), `/data` formatted
-ext4 and not encrypted, ~7 GB free in `/data`.
+ext4 and not encrypted, and 5,728 MiB (about 5.7 GiB) free in `/data` — the exact figure the
+installer checks, computed from the zip's manifest.
 
 The installer backs up the Android boot image to
 `/sdcard/sakura-ut-backup/boot-stock.img` before touching anything, so the phone can always

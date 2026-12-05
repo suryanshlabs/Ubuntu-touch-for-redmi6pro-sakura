@@ -21,7 +21,7 @@ mkbootimg, kernel source) and compiles the kernel.
 1. installs the build dependencies
 2. runs `./build.sh` (clones build tools + kernel, merges `device/halium.config`, builds
    `Image.gz-dtb` and `boot.img`, packs `device_sakura.tar.xz`)
-3. runs `./scripts/fetch-prebuilts.sh` (UT 24.04 rootfs + Halium 10 GSI)
+3. runs `./scripts/fetch-prebuilts.sh` (UT 24.04 rootfs + Halium 9 GSI)
 4. runs `sudo ./scripts/make-rootfs-image.sh` (ext4 rootfs image + overlay)
 5. runs `./scripts/build-zip.sh` (flashable zip)
 6. uploads the zip as a workflow artifact; on a `v*` tag it also creates a GitHub Release
@@ -105,7 +105,7 @@ Expected output, near the end:
 
 ```
 out/device_sakura.tar.xz             ~30 MB
-out/boot.img                         ~18-22 MB (boot partition upper bound 64 MiB; NOT padded)
+out/boot.img                         ~16 MB (boot partition upper bound 64 MiB; NOT padded)
 ```
 
 Add ~30-60 min of compile time on 4 cores for the first run; later runs reuse
@@ -131,8 +131,9 @@ sudo -E ./scripts/make-rootfs-image.sh
 ```
 
 Creates a 4 GiB ext4 image, extracts the rootfs tarball into it, applies
-`device/overlay/system`, then shrinks it with `resize2fs -M` and gzips it.
-Output: `out/rootfs.img` (~2.5 GiB) and `out/rootfs.img.gz` (~800 MiB-1 GiB).
+`device/overlay/system`, and gzips it. The filesystem is deliberately **not** shrunk, so the
+installed rootfs has room for apps and updates.
+Output: `out/rootfs.img` (exactly 4,294,967,296 bytes) and `out/rootfs.img.gz` (~930 MiB).
 
 `ROOTFS_SIZE=6G` gives more headroom if you plan to install many click packages; the
 screen of an untouched 24.04 rootfs is ~2.3 GiB, so 4 GiB is fine for normal use.
@@ -146,9 +147,9 @@ screen of an untouched 24.04 rootfs is ~2.3 GiB, so 4 GiB is fine for normal use
 Output in `dist/`:
 
 ```
-sakura-ut24.04-halium10-v0.1.0-YYYYMMDD-<sha>.zip
-sakura-ut24.04-halium10-v0.1.0-YYYYMMDD-<sha>.zip.sha256
-sakura-ut24.04-halium10-v0.1.0-YYYYMMDD-<sha>.buildinfo
+sakura-ut24.04-halium9-v0.1.6-YYYYMMDD-<sha>.zip
+sakura-ut24.04-halium9-v0.1.6-YYYYMMDD-<sha>.zip.sha256
+sakura-ut24.04-halium9-v0.1.6-YYYYMMDD-<sha>.buildinfo
 ```
 
 Zip contents:
@@ -159,7 +160,7 @@ META-INF/com/google/android/updater-script  stub, required by recoveries
 META-INF/sakura/build.prop                  build identification
 partitions/boot.img                         Halium kernel + initramfs
 images/rootfs.img.gz                        Ubuntu Touch rootfs (ext4, gzipped)
-images/android-rootfs.img                   Halium 10 GSI
+images/android-rootfs.img                   Halium 9 GSI (Android 9 / SDK 28), 638,222,336 B raw
 device_sakura.tar.xz                        device tarball (overlay store + modules)
 ```
 
