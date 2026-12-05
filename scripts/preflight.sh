@@ -96,6 +96,13 @@ if [ -x ramdisk-overlay/scripts/local-bottom/sakura-pstore ]; then
 else
     bad "ramdisk-overlay/scripts/local-bottom/sakura-pstore is missing or not executable"
 fi
+# pstore is a separate pseudo-filesystem; the initramfs never mounts it, so a hook that
+# only lists /sys/fs/pstore saves nothing. v0.1.6 shipped exactly that.
+if grep -q 'mount -t pstore' ramdisk-overlay/scripts/local-bottom/sakura-pstore 2>/dev/null; then
+    ok "pstore hook mounts the pstore filesystem before reading it"
+else
+    bad "pstore hook does not mount pstore: /sys/fs/pstore would be empty and no log saved"
+fi
 
 echo "==> port-root overlay"
 # build-tarball-mainline.sh runs `cp -av overlay/* "$dir/"` unconditionally, so the
@@ -116,6 +123,18 @@ if sh -n installer/META-INF/com/google/android/update-binary 2>/dev/null; then
     ok "installer update-binary (posix sh syntax)"
 else
     bad "installer update-binary is not valid POSIX sh"
+fi
+
+echo "==> boot image verifier"
+if command -v python3 >/dev/null 2>&1; then
+    if TESTOUT="$(python3 "$ROOT/scripts/test_verify_bootimg.py" 2>&1)"; then
+        ok "scripts/verify-bootimg.py structural tests (synthetic boot images)"
+    else
+        bad "scripts/verify-bootimg.py structural tests"
+        printf '%s\n' "$TESTOUT" | sed 's/^/        /'
+    fi
+else
+    warn "python3 not installed - cannot run the boot image verifier tests"
 fi
 
 echo

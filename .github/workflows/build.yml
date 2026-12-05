@@ -17,7 +17,7 @@ on:
       port_version:
         description: 'Port version embedded in the artifact name'
         required: false
-        default: '0.1.6'
+        default: '0.1.7'
       build_only:
         description: 'Build and upload artifacts without creating or updating any release'
         type: boolean
@@ -32,7 +32,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  PORT_VERSION: ${{ inputs.port_version || '0.1.6' }}
+  PORT_VERSION: ${{ inputs.port_version || '0.1.7' }}
 
 jobs:
   build:
@@ -151,6 +151,20 @@ jobs:
 
             Build commit: `${{ github.sha }}`
 
+            **Installer and log-capture fixes since v0.1.6-beta.** The images are the same;
+            the recovery installer and the pstore hook are not:
+            * the installer writes `/data/rootfs.img` and `/data/android-rootfs.img` first and
+              replaces the boot partition **last**, so any failure up to that point leaves
+              Android booting normally;
+            * a failed or short backup of the current boot image now **aborts** the install
+              (v0.1.6 printed a warning and continued);
+            * the boot partition is read back after writing, and a write that did not stick
+              is reported as a failure instead of success;
+            * the pstore hook now mounts the pstore filesystem before reading it. v0.1.6's
+              hook did not, so `/sys/fs/pstore` was empty and `/data/pstore-logs` was never
+              written; captures are also kept in one `boot-N` directory per boot instead of
+              being overwritten by the next boot.
+
             **Download the `.zip` only.** The `.sha256` and `.buildinfo` next to it are for
             verification; no other file in this release is flashed.
 
@@ -180,11 +194,13 @@ jobs:
 
             This build fixes the two defects found by auditing the boot chain itself:
 
-            1. **No console at all.** `sakura_defconfig` ships `# CONFIG_VT is not set`, so
-               `console=tty0` did nothing, the panel kept the bootloader's logo, and
-               `/dev/console` had no tty driver behind it - the Halium initramfs' final
-               `run-init ... <dev/console` hand-off cannot run in that state. VT and the
-               framebuffer console are now enabled, and the build fails if they are missing.
+            1. **Console.** `sakura_defconfig` already enables VT and the framebuffer console at
+               the kernel commit this port builds, but this tree's `kernel/Makefile` embeds
+               `sakura-perf_defconfig` (which leaves VT off) as `/proc/config.gz`, so audits of
+               an earlier boot image reported VT as disabled. The build now forces
+               VT/VT_CONSOLE/FRAMEBUFFER_CONSOLE explicitly, points the embedded config at the
+               config that is really compiled, and a boot image whose embedded config lacks
+               them is refused.
             2. **Wrong Halium generation.** The zip shipped a Halium 10 / Android 10 (SDK 29) GSI
                while sakura's vendor partition is Android 9 (SDK 28). Halium 9 is the correct
                generation for this device, and now what is packaged.

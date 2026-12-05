@@ -4,8 +4,8 @@
 # META-INF/com/google/android/update-binary (a shell script).
 #
 # Device:            sakura (Xiaomi Redmi 6 Pro)
-# Distribution:      Ubuntu Touch 24.04 - Halium 10
-# Install target:    /data (dual-boot with Android)
+# Distribution:      Ubuntu Touch 24.04 - Halium 9 (Android 9 / SDK 28 base)
+# Install target:    boot partition + images in /data (single-boot, see docs/INSTALL_ME.md)
 
 ui_print("Ubuntu Touch 24.04 (sakura)");
 ui_print("  installing via update-binary...");

@@ -147,9 +147,9 @@ screen of an untouched 24.04 rootfs is ~2.3 GiB, so 4 GiB is fine for normal use
 Output in `dist/`:
 
 ```
-sakura-ut24.04-halium9-v0.1.6-YYYYMMDD-<sha>.zip
-sakura-ut24.04-halium9-v0.1.6-YYYYMMDD-<sha>.zip.sha256
-sakura-ut24.04-halium9-v0.1.6-YYYYMMDD-<sha>.buildinfo
+sakura-ut24.04-halium9-v0.1.7-YYYYMMDD-<sha>.zip
+sakura-ut24.04-halium9-v0.1.7-YYYYMMDD-<sha>.zip.sha256
+sakura-ut24.04-halium9-v0.1.7-YYYYMMDD-<sha>.buildinfo
 ```
 
 Zip contents:
@@ -178,6 +178,8 @@ partition-based install), `./scripts/prepare-ota.sh` runs the upstream
 ```bash
 # kernel is really an arm64 Linux image?
 file out/boot.img                    # "Android bootimg, kernel size ..."
+python3 scripts/test_verify_bootimg.py   # structural tests of the verifier itself
+python3 scripts/verify-bootimg.py out/boot.img
 unzip -l dist/*.zip                  # all five pieces present
 sha256sum -c dist/*.sha256
 tar -tJf out/device_sakura.tar.xz | head   # partitions/boot.img, system/lib/modules/...

@@ -11,7 +11,9 @@ There are three routes, in order of how little they cost you.
 
 ## Route 1 — the screen (no PC, no cable)
 
-v0.1.5 enables `CONFIG_VT` and the framebuffer console, which the vendor defconfig disabled.
+The build enables `CONFIG_VT` and the framebuffer console explicitly (the vendor's
+`sakura-perf_defconfig` disables them; `sakura_defconfig` already has them, so the fragment
+only guarantees they survive a defconfig change).
 The kernel and the Halium initramfs now print to the panel from the moment the framebuffer
 driver probes, and the initramfs' own `panic()` opens a shell on `tty1`, so:
 
@@ -27,16 +29,29 @@ framebuffer came up (or never started). Go to route 2.
 
 ## Route 2 — `/data/pstore-logs` from recovery (best real log, needs TWRP/OrangeFox)
 
-v0.1.5 instantiates the pstore/ramoops region that the sakura device tree already reserves
-(`pstore_reserve_mem` at `0x9ff00000`, 1 MiB) and never used. The kernel now keeps its
-console output, `dmesg` and pmsg there across a crash or reboot, and a small initramfs hook
-copies those records to `/data/pstore-logs` on the next boot.
+The build instantiates the pstore/ramoops region that the sakura device tree already
+reserves (`pstore_reserve_mem` at `0x9ff00000`, 1 MiB) and that nothing consumed. The kernel
+keeps its console output, `dmesg` and pmsg there across a crash or reboot, and a hook in the
+boot ramdisk copies those records onto the userdata partition.
 
-That means: **boot once (it fails), then boot once more.** The second boot writes the first
-boot's log into `/data/pstore-logs`, because the kernel reaches the initramfs even when
-userspace never starts. If the second boot also never gets that far, nothing is written —
-in that case the region still holds the log, but only a kernel with the same ramoops node
-can read it (route 3).
+The hook runs from `/scripts/local-bottom`, at the end of Halium's `mountroot()`. In that
+script `mount --move /tmpmnt ${rootmnt}/userdata` has just made `${rootmnt}/userdata` the
+root of the userdata partition, so the files land at the partition root: recovery mounts
+that partition at `/data`, which is why they appear as `/data/pstore-logs`.
+
+Two details that broke this before:
+
+* pstore is a **separate pseudo-filesystem**. `/sys/fs/pstore` exists in sysfs as soon as
+the kernel registers pstore, but nothing in the initramfs mounts it, so the directory is
+empty until something runs `mount -t pstore pstore /sys/fs/pstore`. The hook now does that
+first. The v0.1.6-beta hook did not, so it saved nothing on every boot.
+* Each capture goes into its own `boot-N` directory, so a later, healthy boot cannot
+  overwrite the log of the boot that failed.
+
+That means: **boot once (it fails), then boot once more.** The second boot saves the first
+boot's log, because the kernel reaches the initramfs even when userspace never starts. If the
+second boot also never gets that far, nothing is written — in that case the region still
+holds the log, but only a kernel with the same ramoops node can read it (route 3).
 
 Collect it:
 
@@ -45,12 +60,16 @@ Collect it:
 adb shell
 mount /data                      # enter your PIN/pattern if recovery asks for it
 ls -l /data/pstore-logs/
-cat /data/pstore-logs/boot-info.txt
-cat /data/pstore-logs/dmesg-ramoops-*        > /sdcard/pstore-dmesg.txt
-cat /data/pstore-logs/console-ramoops-*      > /sdcard/pstore-console.txt
-cat /data/pstore-logs/pmsg-ramoops-*         > /sdcard/pstore-pmsg.txt 2>/dev/null
+cat /data/pstore-logs/latest                 # newest capture, e.g. "boot-1"
+cat /data/pstore-logs/boot-1/boot-info.txt
+cat /data/pstore-logs/boot-1/dmesg-ramoops-*   > /sdcard/pstore-dmesg.txt
+cat /data/pstore-logs/boot-1/console-ramoops-* > /sdcard/pstore-console.txt
+cat /data/pstore-logs/boot-1/pmsg-ramoops-*    > /sdcard/pstore-pmsg.txt 2>/dev/null
 sync
 ```
+
+In recovery, `/data` is the userdata partition. Inside a booted Ubuntu Touch, `/data` is a
+symlink to `/android/data`, so the same files are under `/userdata/pstore-logs` there.
 
 Then pull the files to a PC and attach them:
 

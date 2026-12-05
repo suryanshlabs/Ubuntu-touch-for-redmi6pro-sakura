@@ -652,3 +652,55 @@ it with `simg2img` and refuses to package unless the result carries the ext supe
 (`0x53EF` at offset 1080). Verified locally on the pinned download: sparse header says
 638,222,336 bytes in 15 chunks, and the expanded image is `Linux rev 1.0 ext2 filesystem
 data ... (extents)` with the ext magic in place.
+
+### v0.1.7 - pre-flash audit of the v0.1.6-beta package
+
+The v0.1.6-beta release asset was audited entry by entry (range requests against the GitHub
+asset, not the tree), and three real defects were found and fixed. **No image inside the zip
+was wrong** - boot.img, rootfs and the Android GSI all verified - so the fixes below change
+the installer and the ramdisk hook only.
+
+**1. The pstore hook could never save anything.** `sakura-pstore` tested
+`[ -d /sys/fs/pstore ]` and then listed it. pstore is a separate pseudo-filesystem: sysfs
+creates the directory when the kernel registers pstore, but nothing in the initramfs mounts
+it, so the directory exists and is always empty. A scan of all 348 entries in the shipped
+ramdisk found no `mount -t pstore` anywhere. The hook now mounts pstore first, saves into a
+per-boot `pstore-logs/boot-N/` directory (so a later healthy boot cannot overwrite the
+failure log), writes `latest`, and `scripts/verify-bootimg.py` now rejects a hook without
+the mount.
+
+**2. The installer replaced `boot` before it wrote the images.** A rootfs or GSI write that
+failed (out of space, corrupt zip, recovery killed) left Android's boot image already gone.
+A failed boot backup was a warning, not an error, and nothing was read back after the
+`dd`. Now the order is: verify the zip entry and boot header, resolve and size-check the
+boot partition, write `/data/rootfs.img`, write `/data/android-rootfs.img`, then back up
+`boot` (fatal if the dump fails or is short, and synced), then flash it and read the first
+block back. Every failure before the last two steps leaves Android bootable. The two image
+size checks are now exact (`-ne`, not `-lt`), and `unzip`'s exit status in the streaming
+pipelines is captured instead of being lost.
+
+**3. The boot-image verifier accepted the wrong DTB.** The image carries two appended DTBs:
+sakura (`qcom,board-id = <0x1000b 0x0>`, ramoops present) and daisy (`<0x1000b 0x9>`, no
+ramoops). Both contain the string "sakura", so the old check could not tell them apart. The
+verifier now parses each FDT, requires a DTB with sakura's exact board-id and a `ramoops`
+node, requires the DTB region to be fully consumed, and parses the ramdisk's cpio archives
+(including the overlay archive that follows the first `TRAILER`). `scripts/test_verify_bootimg.py`
+builds 13 synthetic boot images and checks that each specific corruption is rejected.
+
+**Corrected claim.** `sakura_defconfig` at this kernel commit already has `CONFIG_VT=y`; the
+earlier "VT is off" reading came from the embedded `/proc/config.gz`, which this tree
+hard-codes to `sakura-perf_defconfig` (that one does disable VT). The fragment keeps the
+options explicit, and `prepare-kernel-config.sh` already repoints the embedded config at the
+real `.config`.
+
+**Artifact facts re-verified for v0.1.6-beta:** GSI mirror sha256
+`a1fb9574…f11899` matches the pin; the packaged `android-rootfs.img` is byte-identical
+(`11163edb…4b1b37`) to the raw expansion of that sparse image and reports
+`ro.build.version.sdk=28` / `ro.build.version.release=9`; `rootfs.img.gz` passes `gzip -t`
+and expands to exactly 4,294,967,296 bytes of ext4 without `metadata_csum`/`64bit`;
+`boot.img` is 16,140,288 bytes with header v0, 2048-byte pages, stock load addresses, the
+sakura DTB and an executable hook.
+
+**[open]** Still no hardware: whether the kernel reaches the initramfs, and the panel/UART
+behaviour, can only be answered by a real phone. The build after this entry needs its own CI
+run before it can be flashed.
