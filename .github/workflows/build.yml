@@ -61,6 +61,13 @@ jobs:
       - name: Preflight checks
         run: ./scripts/preflight.sh
 
+      - name: Static checks and installer mock tests
+        run: |
+          sh -n installer/META-INF/com/google/android/update-binary
+          bash -n tests/run-mock-tests.sh
+          for s in scripts/*.sh; do bash -n "$s"; done
+          bash tests/run-mock-tests.sh
+
       - name: Cache build-tools downloads (clang, gcc, kernel, mkbootimg)
         uses: actions/cache@v4
         with:
