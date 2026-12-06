@@ -41,8 +41,8 @@ This page describes the package this branch builds,
 | Unlocked bootloader | nothing can be flashed otherwise | Xiaomi Mi Unlock: 7-day waiting period, Windows tool or a Windows VM, then `fastboot oem unlock` |
 | OrangeFox (or TWRP) for sakura | the installer is a recovery zip | `fastboot flash recovery OrangeFox-sakura.img`, then boot straight into recovery |
 | **Android 9 firmware**, vendor SDK 28 | the Halium GSI links against the vendor HALs, and sakura's last firmware is Android 9 | MIUI **V12.0.4.0.PDMMIXM** or any ROM whose vendor partition is SDK 28; check with `adb shell getprop ro.vendor.build.version.sdk` (must print `28`) |
-| `/data` formatted as **ext4** and **not encrypted** | the Halium 9 initramfs mounts `/data` itself and has no FBE/FDE support | see step 1 |
-| ~5.7 GiB free in `/data` | rootfs (4 GiB) + GSI (609 MiB) + 1 GiB headroom, computed from the zip's manifest; the zip itself (~1.2 GB) is also on the phone/recovery | check with `df -h /data` |
+| `/data` formatted as **ext4** and **not encrypted** | the Halium 9 initramfs mounts `/data` itself and has no FBE/FDE support; ext2/ext3/f2fs are rejected | see step 1 |
+| ~5.4 GiB free in `/data` | staging + final payloads (rootfs 4 GiB + GSI 609 MiB + boot 16 MiB) + boot backup + ~8% ext4 overhead + 256 MiB margin, computed from the zip's manifest; the zip itself (~1.2 GB) is also on the phone/recovery | check with `df -h /data` (the installer fails closed if `df` cannot read it) |
 | A PC with `adb`/`fastboot` | backups and rollback | `sudo apt install android-tools-adb android-tools-fastboot` |
 
 A **LineageOS 17.1 / Android 10 base is not required and is not what this build targets.**
@@ -96,17 +96,24 @@ Confirmed against `installer/META-INF/com/google/android/update-binary` in this 
 1. Aborts unless the device reports `sakura` and the vendor SDK reads `28`.
 2. Detects the source: the zip path recovery passes as an argument;
    otherwise it looks only in recovery temp locations. The method
-   (USB OTG / ADB Sideload) is detected from the package path and
-   `/proc/mounts`, or forced with `SAKURA_SOURCE_METHOD`.
+   (USB OTG / ADB Sideload) is detected from the package path's mount
+   in `/proc/mounts` (recovery-internal `/tmp`, `/cache`, `/sideload` ->
+   ADB; removable/external mounts incl. `fuseblk`/exFAT -> OTG), or forced
+   with `SAKURA_SOURCE_METHOD`. ADB Sideload follows the verified
+   AOSP/TWRP contract (`update-binary <api> <status_fd> <package-path>`,
+   package served at `/sideload/package.zip`).
 3. Validates the zip: all required entries are present
    (`images/rootfs.img.gz`, `images/android-rootfs.img`,
    `partitions/boot.img`, `device_sakura.tar.xz`,
    `META-INF/sakura/build.prop`, `META-INF/sakura/manifest`).
-4. Checks `/data`: mounted, ext4, writable. Never formats or wipes it.
+4. Checks `/data`: userdata is mounted there (from `/proc/mounts`, not a
+   bare directory), mounted only when needed, source/filesystem verified,
+   strictly ext4, writable. Never formats or wipes it.
 5. Reads `META-INF/sakura/manifest` and checks every entry's
    destination, mode, size and sha256.
-6. Checks storage: rootfs (4 GiB) + GSI (609 MiB) + build prop +
-   1 GiB headroom.
+6. Checks storage: staging/final payloads (rootfs 4 GiB + GSI 609 MiB +
+   boot + build prop) + boot backup + ~8% ext4 overhead + 256 MiB
+   margin. Fails closed when `df` fails or its output is unreadable.
 7. Stages every payload (rootfs via `gzip -dc`, GSI and boot and
    build.prop as copies, device tarball integrated) and verifies
    size + sha256 for each.
@@ -115,11 +122,14 @@ Confirmed against `installer/META-INF/com/google/android/update-binary` in this 
 9. Verifies each installed file against the manifest.
 10. Validates the Halium boot image: header magic must be `ANDROID!`,
     size must fit the boot partition.
-11. Creates a fresh backup of the current boot partition at
+11. Preserves a valid existing boot backup (never overwriting it with a
+    Halium image) and aborts on an invalid one. Otherwise creates a
+    fresh backup of the current boot partition at
     `/data/sakura-ut-backup/boot-before-install.img`, verifies it
     byte-for-byte against the partition, and writes
     `/data/sakura-ut-backup/boot-before-install.meta`
-    (device, timestamp, original size, sha256, `verified=yes`).
+    (device, timestamp, original size, sha256,
+    `backup_kind=stock|halium-preinstall`, `verified=yes`).
 12. Flashes the Halium boot image **last**: `dd` to the boot partition,
     `sync`, read back, compare byte-for-byte with the image, and
     require the `ANDROID!` magic in the read-back.
@@ -135,10 +145,10 @@ Android's boot image in place and the phone still boots Android.
 [*] Vendor compatibility established (Android SDK 28, required 28)
 [*] Installation source: USB OTG (<zip path>)
 [*] ZIP package is valid and contains all required payloads
-[*] /data mounted
+[*] /data mounted from <source> as ext4
 [*] /data is writable
 [*] Manifest META-INF/sakura/manifest: 26 entries
-[*] Free space check passed (N MiB available, M MiB needed)
+[*] Free space check passed (N MiB available, M MiB needed incl. staging, boot backup, ext4 overhead and margin)
 [*] images/rootfs.img.gz verified in staging (gunzip)
 [*] images/android-rootfs.img verified in staging (copy)
 [*] partitions/boot.img verified in staging (boot)
@@ -147,16 +157,19 @@ Android's boot image in place and the phone still boots Android.
 [*] /data/rootfs.img verified (size and sha256 match the manifest)
 [*] /data/android-rootfs.img verified (size and sha256 match the manifest)
 [*] Boot image is 16140288 bytes, header OK, partition capacity OK
-[*] Boot backup created and verified at /data/sakura-ut-backup/boot-before-install.img (N bytes)
+[*] Boot backup created and verified at /data/sakura-ut-backup/boot-before-install.img (N bytes, kind=stock)
 [*] Boot partition written and verified byte-for-byte (16140288 bytes)
 [+] Ubuntu Touch 24.04 for sakura has been installed.
 ```
 
 A failure prints a specific message (e.g. `Unsupported device`,
 `ZIP package unavailable`, `Invalid ZIP`, `Missing payload: …`,
-`Checksum mismatch for …`, `/data is not mounted`,
-`/data is not writable`, `Insufficient storage`, `Failed to extract …`,
-`Boot backup failed`, `Boot read-back is N bytes, expected M`,
+`Checksum mismatch for …`, `/data is not mounted` (or cannot be mounted),
+`Unsupported filesystem … ext4 is required`, `/data is not writable`,
+`Storage preflight failed` (`df` unusable), `Insufficient storage`,
+`Failed to extract …`, `Boot backup failed`,
+`Existing boot backup … refusing to overwrite it`,
+`Boot read-back is N bytes, expected M`,
 `Boot read-back is … not equal to …`) and never prints the success
 message.
 
@@ -233,17 +246,20 @@ procedure: [docs/BOOT_LOG_COLLECTION.md](BOOT_LOG_COLLECTION.md).
 
 ## 7. Rollback to Android
 
-The installer creates a fresh backup of the current boot partition
-**before** overwriting it, at:
+The installer backs up the current boot partition **before** overwriting
+it, at:
 
 ```text
 /data/sakura-ut-backup/boot-before-install.img
 /data/sakura-ut-backup/boot-before-install.meta
 ```
 
-The backup is a dump of the whole `boot` partition (partition size,
-not the 16,140,288-byte Halium image), verified byte-for-byte against
-the partition. Details that matter:
+A valid existing backup is preserved on re-runs: it is never overwritten
+with the already-installed Halium image. `.meta` records
+`backup_kind=stock` (first install) or `backup_kind=halium-preinstall`
+(re-run without a stock backup). The backup is a dump of the whole
+`boot` partition (partition size, not the 16,140,288-byte Halium image),
+verified byte-for-byte against the partition. Details that matter:
 
 * The backup is stored **inside `/data`**, so a later **Format Data**
   (step 2) erases it. Export it if you need it after a format.
@@ -264,7 +280,7 @@ or from OrangeFox: *Install image -> boot-before-install.img -> Boot*.
 | `/data/android-rootfs.img` | 638,222,336 bytes | Halium 9 GSI (Android 9 / SDK 28), mounted at `/android` |
 | `/data/sakura-ubuntu-touch-build.prop` | few hundred bytes | build identification, copied from the zip's `META-INF/sakura/build.prop` |
 | `/data/sakura-ut-backup/boot-before-install.img` | whole `boot` partition | backup of the boot as it was before the flash |
-| `/data/sakura-ut-backup/boot-before-install.meta` | few lines | device, timestamp, original size, sha256, `verified=yes` |
+| `/data/sakura-ut-backup/boot-before-install.meta` | few lines | device, timestamp, original size, sha256, `backup_kind`, `verified=yes` |
 | `/data/sakura-ut-backup/install.log` | small | installer log |
 | `/data/pstore-logs/boot-N/` | small | kernel/pmsg records copied out of ramoops by the boot ramdisk, one directory per boot |
 | `/dev/block/by-name/boot` | partition size, 64 MiB upper bound | Halium kernel + initramfs (replaces Android's boot); the image is 16,140,288 bytes and is written unpadded |
@@ -282,10 +298,12 @@ or from OrangeFox: *Install image -> boot-before-install.img -> Boot*.
 | *\"Invalid ZIP\"* | the file is not a zip archive |
 | *\"Missing payload: … is not in the zip\"* | the zip is incomplete or was built without that entry |
 | *\"Checksum mismatch for …\"* | a payload does not match the manifest sha256/size |
-| *\"/data is not mounted\"* | encrypted `/data` the recovery cannot decrypt, or f2fs — reformat as ext4 |
+| *\"/data is not mounted\"* | encrypted `/data` the recovery cannot decrypt, or f2fs/exFAT; decrypt or reformat as ext4 |
 | *\"/data is not writable\"* | `/data` is mounted read-only; remount read-write in recovery and retry |
-| *\"Data is not mounted as ext4\"* | wrong filesystem; format as ext4 (the user does this manually in step 2) |
-| *\"Insufficient storage …\"* | `/data` has less than 5,728 MiB free; the message prints both numbers. Delete files or an older `/data/rootfs.img` |
+| *\"Unsupported filesystem: … ext4 is required\"* | ext2/ext3/f2fs/FBE; format `/data` as ext4 manually in step 2 |
+| *\"Storage preflight failed\"* | `df` failed or returned unreadable output; the installer refuses to extract or touch boot — retry after fixing the recovery/`df` |
+| *\"Insufficient storage …\"* | below the computed ~5,437 MiB (staging + payloads + boot backup + overhead + margin); the message prints both numbers |
+| *\"Existing boot backup … refusing to overwrite it\"* | the backup or its `.meta` is corrupt; restore/remove it manually (a Halium image must not replace a stock backup) |
 | Installer aborts with *\"boot.img is N bytes but the boot partition is only M bytes\"* | the image does not fit this unit's boot partition; do not force it |
 | *\"Could not back up the boot partition"* | `/data` ran out of space or the read failed. Nothing was written to `boot`; free space and retry, or take your own boot backup in recovery |
 | *\"Boot read-back is … not equal to …\"* | the boot write did not stick; re-flash `boot-before-install.img` from recovery; the phone is still recoverable |
@@ -300,8 +318,12 @@ or from OrangeFox: *Install image -> boot-before-install.img -> Boot*.
 
 `tests/run-mock-tests.sh` builds a small synthetic recovery zip with the same manifest
 structure and runs the installer against fake `getprop`, a fake `/data` directory and a
-fake boot partition file. It covers the happy path (OTG and ADB Sideload), zip paths with
-spaces, read-only source, missing/invalid zip, wrong device, data not mounted, wrong
-filesystem, missing/truncated rootfs, bad GSI checksum, bad boot header, boot image
-larger than the partition, boot backup failure, and that the boot partition is untouched
-by every failure. Run it with `bash tests/run-mock-tests.sh`.
+fake boot partition file and a synthetic `/proc/mounts`. It covers the happy path (OTG
+and ADB Sideload), zip paths with spaces, read-only source, missing/invalid zip,
+wrong device, data directory without a partition mount, strict ext4 (ext2 rejected),
+`df` failure and unreadable `df` output (fail-closed, nothing extracted), OTG on a
+`fuseblk` mount (not misclassified as ADB), the sideload package path in argument 3,
+missing/truncated rootfs, bad GSI checksum, bad boot header, boot image larger than
+the partition, boot backup failure, existing stock backup preservation on re-run,
+invalid backup refusal, the `halium-preinstall` backup kind, and that boot stays
+untouched by every failure. Run it with `bash tests/run-mock-tests.sh`.

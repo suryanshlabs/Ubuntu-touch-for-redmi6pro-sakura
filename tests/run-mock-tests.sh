@@ -13,7 +13,12 @@ FAIL=0
 say_pass() { echo "PASS: $1"; PASS=$((PASS+1)); }
 say_fail() { echo "FAIL: $1"; FAIL=$((FAIL+1)); }
 assert_contains() {
-    if grep -qF -- "$2" "$1"; then say_pass "$3"; else say_fail "$3 (output missing: $2)"; fi
+    if grep -qF -- "$2" "$1"; then
+        say_pass "$3"
+    else
+        say_fail "$3 (output missing: $2)"
+        sed -n '1,30p' "$1"
+    fi
 }
 assert_not_contains() {
     if grep -qF -- "$2" "$1"; then say_fail "$3 (unexpected: $2)"; else say_pass "$3"; fi
@@ -131,7 +136,13 @@ dd if=/dev/zero of="$BOOTPART" bs=1M count=1 2>/dev/null
 ORIG="$T/orig-bootpart"
 cp "$BOOTPART" "$ORIG"
 BOOT_SIZE=1048576
-BASE=(SAKURA_DATA_DIR="$DATA" SAKURA_BOOT_PART="$BOOTPART" SAKURA_BOOT_PART_SIZE="$BOOT_SIZE" SAKURA_GETPROP="$T/bin/getprop" SAKURA_TESTING=1)
+# Synthetic /proc/mounts fixture: the fake userdata partition is mounted at
+# $DATA as ext4. This is what mount_data()/check_data_filesystem() read.
+FAKE_USERDATA="$T/userdata-part"
+: > "$FAKE_USERDATA"
+MOUNTS_EXT4="$T/mounts-ext4"
+printf '%s %s ext4 rw 0 0\n' "$FAKE_USERDATA" "$DATA" > "$MOUNTS_EXT4"
+BASE=(SAKURA_DATA_DIR="$DATA" SAKURA_BOOT_PART="$BOOTPART" SAKURA_BOOT_PART_SIZE="$BOOT_SIZE" SAKURA_GETPROP="$T/bin/getprop" SAKURA_PROC_MOUNTS="$MOUNTS_EXT4" SAKURA_USERDATA_PART="$FAKE_USERDATA")
 
 reset_env() {
     rm -rf "$DATA"
@@ -164,6 +175,10 @@ if grep -q "verified=yes" "$DATA/sakura-ut-backup/boot-before-install.meta" 2>/d
 if [ -f "$DATA/sakura-ut-backup/install.log" ]; then say_pass "install.log written"; else say_fail "install.log written"; fi
 if [ ! -d "$DATA/.sakura-ut-install-tmp" ]; then say_pass "staging area cleaned up"; else say_fail "staging area cleaned up"; fi
 if cmp -n 262144 "$BOOTPART" "$S/partitions/boot.img"; then say_pass "boot partition matches boot image"; else say_fail "boot partition matches boot image"; fi
+assert_not_contains "$T/out" "not mounted, mounting" "already-mounted /data is not mounted again"
+assert_contains "$T/out" "mounted from" "data mount source verified"
+assert_contains "$T/out" "Boot partition written and verified" "boot flash read-back verified"
+if grep -q '^backup_kind=stock$' "$DATA/sakura-ut-backup/boot-before-install.meta" 2>/dev/null; then say_pass "boot backup kind=stock"; else say_fail "boot backup kind=stock"; cat "$DATA/sakura-ut-backup/boot-before-install.meta" 2>/dev/null; fi
 
 # ---------------------------------------------------------------- test 2: zip path with spaces
 reset_env
@@ -213,12 +228,16 @@ assert_contains "$T/out" "/data is not mounted" "data not mounted: message"
 # ---------------------------------------------------------------- test 8: data not writable (skipped when running as root)
 echo "SKIP: data not writable (running as root, cannot make a dir read-only)"
 
-# ---------------------------------------------------------------- test 9: wrong filesystem (no SAKURA_TESTING)
+# ---------------------------------------------------------------- test 9: strict ext4 (ext2 mount is rejected)
 reset_env
-env SAKURA_DATA_DIR="$DATA" SAKURA_BOOT_PART="$BOOTPART" SAKURA_BOOT_PART_SIZE="$BOOT_SIZE" SAKURA_GETPROP="$T/bin/getprop" SAKURA_SOURCE_METHOD=otg sh "$INSTALLER" "$ZIP" > "$T/out" 2>&1
-RC=$?
-if [ "$RC" -ne 0 ]; then say_pass "wrong filesystem: failed as expected"; else say_fail "wrong filesystem: should have failed"; fi
-assert_contains "$T/out" "Data is not mounted as ext4" "wrong filesystem: message"
+MOUNTS_EXT2="$T/mounts-ext2"
+printf '%s %s ext2 rw 0 0\n' "$FAKE_USERDATA" "$DATA" > "$MOUNTS_EXT2"
+run "$ZIP" SAKURA_SOURCE_METHOD=otg SAKURA_PROC_MOUNTS="$MOUNTS_EXT2"
+if [ "$RC" -ne 0 ]; then say_pass "strict ext4 (ext2 rejected): failed as expected"; else say_fail "strict ext4 (ext2 rejected): should have failed"; fi
+assert_contains "$T/out" "mounted as 'ext2'" "strict ext4: ext2 is detected"
+assert_contains "$T/out" "ext4 is required" "strict ext4: message"
+assert_not_contains "$T/out" "has been installed." "strict ext4: no success message"
+if cmp -s "$BOOTPART" "$ORIG"; then say_pass "strict ext4: boot untouched"; else say_fail "strict ext4: boot untouched"; fi
 
 # ---------------------------------------------------------------- test 10: missing rootfs payload
 reset_env
@@ -226,6 +245,8 @@ run "$T/v_missing_rootfs.zip" SAKURA_SOURCE_METHOD=otg
 if [ "$RC" -ne 0 ]; then say_pass "missing rootfs payload: failed as expected"; else say_fail "missing rootfs payload: should have failed"; fi
 assert_contains "$T/out" "Missing payload: images/rootfs.img.gz is not in the zip" "missing rootfs payload: message"
 if [ ! -f "$DATA/rootfs.img" ]; then say_pass "missing rootfs payload: /data/rootfs.img not installed"; else say_fail "missing rootfs payload: /data/rootfs.img installed"; fi
+assert_not_contains "$T/out" "has been installed." "missing rootfs payload: no success message"
+if cmp -s "$BOOTPART" "$ORIG"; then say_pass "missing rootfs payload: boot untouched"; else say_fail "missing rootfs payload: boot untouched"; fi
 
 # ---------------------------------------------------------------- test 11: truncated rootfs
 reset_env
@@ -233,12 +254,16 @@ run "$T/v_truncated_rootfs.zip" SAKURA_SOURCE_METHOD=otg
 if [ "$RC" -ne 0 ]; then say_pass "truncated rootfs: failed as expected"; else say_fail "truncated rootfs: should have failed"; fi
 assert_contains "$T/out" "Failed to extract images/rootfs.img.gz from the zip" "truncated rootfs: message"
 if [ ! -f "$DATA/rootfs.img" ]; then say_pass "truncated rootfs: /data/rootfs.img not installed"; else say_fail "truncated rootfs: /data/rootfs.img installed"; fi
+assert_not_contains "$T/out" "has been installed." "truncated rootfs: no success message"
+if cmp -s "$BOOTPART" "$ORIG"; then say_pass "truncated rootfs: boot untouched"; else say_fail "truncated rootfs: boot untouched"; fi
 
 # ---------------------------------------------------------------- test 12: bad android checksum
 reset_env
 run "$T/v_bad_android.zip" SAKURA_SOURCE_METHOD=otg
 if [ "$RC" -ne 0 ]; then say_pass "bad android checksum: failed as expected"; else say_fail "bad android checksum: should have failed"; fi
 assert_contains "$T/out" "Checksum mismatch" "bad android checksum: message"
+assert_not_contains "$T/out" "has been installed." "bad android checksum: no success message"
+if cmp -s "$BOOTPART" "$ORIG"; then say_pass "bad android checksum: boot untouched"; else say_fail "bad android checksum: boot untouched"; fi
 
 # ---------------------------------------------------------------- test 13: bad boot header
 reset_env
@@ -247,24 +272,127 @@ if [ "$RC" -ne 0 ]; then say_pass "bad boot header: failed as expected"; else sa
 assert_contains "$T/out" "not an Android boot image" "bad boot header: message"
 if cmp -s "$BOOTPART" "$ORIG"; then say_pass "bad boot header: boot partition untouched"; else say_fail "bad boot header: boot partition untouched"; fi
 if [ ! -f "$DATA/sakura-ut-backup/boot-before-install.img" ]; then say_pass "bad boot header: no backup created"; else say_fail "bad boot header: no backup created"; fi
+assert_not_contains "$T/out" "has been installed." "bad boot header: no success message"
 
 # ---------------------------------------------------------------- test 14: boot image larger than partition
 reset_env
 run "$ZIP" SAKURA_SOURCE_METHOD=otg SAKURA_BOOT_PART_SIZE=1000
 if [ "$RC" -ne 0 ]; then say_pass "boot too large: failed as expected"; else say_fail "boot too large: should have failed"; fi
 assert_contains "$T/out" "boot.img is 262144 bytes but the boot partition is only 1000 bytes" "boot too large: message"
+assert_not_contains "$T/out" "has been installed." "boot too large: no success message"
+if cmp -s "$BOOTPART" "$ORIG"; then say_pass "boot too large: boot untouched"; else say_fail "boot too large: boot untouched"; fi
 
 # ---------------------------------------------------------------- test 15: boot backup failure
 reset_env
 run "$ZIP" SAKURA_SOURCE_METHOD=otg SAKURA_BOOT_PART="$T/nobootpart"
 if [ "$RC" -ne 0 ]; then say_pass "backup failure: failed as expected"; else say_fail "backup failure: should have failed"; fi
 assert_contains "$T/out" "Boot backup failed" "backup failure: message"
+assert_not_contains "$T/out" "has been installed." "backup failure: no success message"
+if cmp -s "$BOOTPART" "$ORIG"; then say_pass "backup failure: boot untouched"; else say_fail "backup failure: boot untouched"; fi
 
 # ---------------------------------------------------------------- test 16: ADB sideload method
 reset_env
 run "$ZIP" SAKURA_SOURCE_METHOD=adb
 if [ "$RC" -eq 0 ]; then say_pass "adb sideload: exit code 0"; else say_fail "adb sideload: exit code $RC"; cat "$T/out"; fi
 assert_contains "$T/out" "Installation source: ADB Sideload" "adb sideload: source method detected"
+
+# ------------------------------------------------ test 17: /data exists but userdata is not mounted
+reset_env
+: > "$T/mounts-none"
+run "$ZIP" SAKURA_SOURCE_METHOD=otg SAKURA_PROC_MOUNTS="$T/mounts-none" SAKURA_USERDATA_PART="$T/no-such-userdata-part"
+if [ "$RC" -ne 0 ]; then say_pass "mount-not-mounted: failed as expected"; else say_fail "mount-not-mounted: should have failed"; fi
+assert_contains "$T/out" "/data is not mounted" "mount-not-mounted: message"
+assert_not_contains "$T/out" "has been installed." "mount-not-mounted: no success message"
+if cmp -s "$BOOTPART" "$ORIG"; then say_pass "mount-not-mounted: boot untouched"; else say_fail "mount-not-mounted: boot untouched"; fi
+
+# ------------------------------------------------ test 18: df failure is fail-closed
+reset_env
+cat > "$T/bin/df-fail" <<'EOF'
+#!/bin/sh
+exit 1
+EOF
+chmod +x "$T/bin/df-fail"
+run "$ZIP" SAKURA_SOURCE_METHOD=otg SAKURA_DF="$T/bin/df-fail"
+if [ "$RC" -ne 0 ]; then say_pass "df failure: failed as expected"; else say_fail "df failure: should have failed"; fi
+assert_contains "$T/out" "Storage preflight failed" "df failure: message"
+assert_not_contains "$T/out" "has been installed." "df failure: no success message"
+if [ ! -f "$DATA/rootfs.img" ]; then say_pass "df failure: nothing extracted"; else say_fail "df failure: nothing extracted"; fi
+if cmp -s "$BOOTPART" "$ORIG"; then say_pass "df failure: boot untouched"; else say_fail "df failure: boot untouched"; fi
+
+# ------------------------------------------------ test 19: unreadable df output is fail-closed
+reset_env
+cat > "$T/bin/df-garbage" <<'EOF'
+#!/bin/sh
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n'
+printf 'garbage\n'
+EOF
+chmod +x "$T/bin/df-garbage"
+run "$ZIP" SAKURA_SOURCE_METHOD=otg SAKURA_DF="$T/bin/df-garbage"
+if [ "$RC" -ne 0 ]; then say_pass "df garbage: failed as expected"; else say_fail "df garbage: should have failed"; fi
+assert_contains "$T/out" "cannot read the free space" "df garbage: message"
+assert_not_contains "$T/out" "has been installed." "df garbage: no success message"
+
+# ------------------------------------------------ test 20: OTG on fuseblk is not misclassified as ADB
+reset_env
+OTGDIR="$T/otg-media"
+mkdir -p "$OTGDIR"
+cp "$ZIP" "$OTGDIR/pkg.zip"
+FAKE_OTGDEV="$T/otg-device"
+: > "$FAKE_OTGDEV"
+printf '%s %s ext4 rw 0 0\n%s %s fuseblk rw 0 0\n' "$FAKE_USERDATA" "$DATA" "$FAKE_OTGDEV" "$OTGDIR" > "$T/mounts-otg"
+run "$OTGDIR/pkg.zip" SAKURA_PROC_MOUNTS="$T/mounts-otg"
+if [ "$RC" -eq 0 ]; then say_pass "otg fuseblk: exit code 0"; else say_fail "otg fuseblk: exit code $RC"; cat "$T/out"; fi
+assert_contains "$T/out" "Installation source: USB OTG" "otg fuseblk: classified as OTG"
+assert_contains "$T/out" "fuseblk" "otg fuseblk: mount type shown"
+assert_not_contains "$T/out" "ADB Sideload" "otg fuseblk: not misclassified as ADB"
+
+# ------------------------------------------------ test 21: sideload package path in argument 3
+reset_env
+SLDIR="$T/sideload"
+mkdir -p "$SLDIR"
+cp "$ZIP" "$SLDIR/package.zip"
+printf '%s %s ext4 rw 0 0\n%s %s ext4 rw 0 0\n' "$FAKE_USERDATA" "$DATA" "$FAKE_USERDATA" "$SLDIR" > "$T/mounts-sideload"
+env "${BASE[@]}" SAKURA_PROC_MOUNTS="$T/mounts-sideload" sh "$INSTALLER" "3" "99" "$SLDIR/package.zip" > "$T/out" 2>&1
+RC=$?
+if [ "$RC" -eq 0 ]; then say_pass "sideload args: exit code 0"; else say_fail "sideload args: exit code $RC"; cat "$T/out"; fi
+assert_contains "$T/out" "ADB Sideload" "sideload args: method detected"
+assert_contains "$T/out" "$SLDIR/package.zip" "sideload args: package path taken from argument 3"
+assert_contains "$T/out" "Boot partition written and verified" "sideload args: completed"
+
+# ------------------------------------------------ test 22: existing stock backup is preserved on re-run
+reset_env
+run "$ZIP" SAKURA_SOURCE_METHOD=otg
+if [ "$RC" -eq 0 ]; then say_pass "preserve backup: first run ok"; else say_fail "preserve backup: first run failed"; fi
+cp "$DATA/sakura-ut-backup/boot-before-install.img" "$T/stock-backup.img"
+# Simulate the boot partition now holding a previously installed Halium image.
+dd if=/dev/zero of="$BOOTPART" bs=1M count=1 2>/dev/null
+run "$ZIP" SAKURA_SOURCE_METHOD=otg
+if [ "$RC" -eq 0 ]; then say_pass "preserve backup: re-run ok"; else say_fail "preserve backup: re-run failed"; cat "$T/out"; fi
+if cmp -s "$DATA/sakura-ut-backup/boot-before-install.img" "$T/stock-backup.img"; then say_pass "preserve backup: stock backup unchanged"; else say_fail "preserve backup: stock backup unchanged"; fi
+assert_contains "$T/out" "Preserved existing boot backup" "preserve backup: message"
+if grep -q '^backup_kind=stock$' "$DATA/sakura-ut-backup/boot-before-install.meta" 2>/dev/null; then say_pass "preserve backup: kind stays stock"; else say_fail "preserve backup: kind stays stock"; cat "$DATA/sakura-ut-backup/boot-before-install.meta" 2>/dev/null; fi
+
+# ------------------------------------------------ test 23: invalid existing backup is not overwritten
+reset_env
+run "$ZIP" SAKURA_SOURCE_METHOD=otg
+cp "$BOOTPART" "$T/boot-before-invalid-run.img"
+printf 'X' >> "$DATA/sakura-ut-backup/boot-before-install.img"
+run "$ZIP" SAKURA_SOURCE_METHOD=otg
+if [ "$RC" -ne 0 ]; then say_pass "invalid backup: failed as expected"; else say_fail "invalid backup: should have failed"; fi
+assert_contains "$T/out" "does not match its metadata" "invalid backup: message"
+assert_contains "$T/out" "refusing to overwrite it" "invalid backup: refused overwrite"
+assert_not_contains "$T/out" "has been installed." "invalid backup: no success message"
+if cmp -s "$BOOTPART" "$T/boot-before-invalid-run.img"; then say_pass "invalid backup: boot untouched"; else say_fail "invalid backup: boot untouched"; fi
+
+# ------------------------------------------------ test 24: previous install without stock backup gets kind=halium-preinstall
+reset_env
+run "$ZIP" SAKURA_SOURCE_METHOD=otg
+rm -rf "$DATA/sakura-ut-backup"
+dd if=/dev/zero of="$BOOTPART" bs=1M count=1 2>/dev/null
+run "$ZIP" SAKURA_SOURCE_METHOD=otg
+if [ "$RC" -eq 0 ]; then say_pass "halium-preinstall backup: exit code 0"; else say_fail "halium-preinstall backup: exit code $RC"; cat "$T/out"; fi
+assert_contains "$T/out" "NOT the stock Android image" "halium-preinstall backup: warning printed"
+if grep -q '^backup_kind=halium-preinstall$' "$DATA/sakura-ut-backup/boot-before-install.meta" 2>/dev/null; then say_pass "halium-preinstall backup: kind recorded"; else say_fail "halium-preinstall backup: kind recorded"; cat "$DATA/sakura-ut-backup/boot-before-install.meta" 2>/dev/null; fi
 
 echo ""
 echo "mock test summary: $PASS passed, $FAIL failed"

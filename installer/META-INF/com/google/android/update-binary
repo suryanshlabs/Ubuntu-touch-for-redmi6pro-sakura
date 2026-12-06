@@ -11,11 +11,12 @@
 #   * USB OTG: OrangeFox browses removable media, the zip is found at its
 #     real OTG mount path (paths with spaces are handled by quoting; the
 #     source is never assumed writable).
-#   * ADB Sideload: OrangeFox receives the zip through its sideload
-#     mechanism and hands the real package path/handle to this script.
-# The source method is detected from the package path (and /proc/mounts),
-# never assumed: no fixed OTG mount path, no "/sdcard", no assumption that
-# the zip is stored on the device.
+#   * ADB Sideload: OrangeFox/TWRP receive the zip through fuse_sideload,
+#     which serves it at /sideload/package.zip, and run
+#     update-binary <api> <status_fd> <package-path> (AOSP install.cpp and
+#     TWRP/OrangeFox install paths; verified from source, not simulated).
+# The source method is detected from the package path and its mount in
+# $MOUNTS_FILE, never assumed: no fixed OTG mount path, no "/sdcard".
 #
 # Layout written by this script (all inside DATA_DIR unless overridden for
 # testing):
@@ -53,6 +54,11 @@ USERDATA_PART="${SAKURA_USERDATA_PART:-/dev/block/by-name/userdata}"
 GETPROP="${SAKURA_GETPROP:-getprop}"
 SOURCE_METHOD="${SAKURA_SOURCE_METHOD:-auto}"
 BOOT_PART_SIZE_OVERRIDE="${SAKURA_BOOT_PART_SIZE:-}"
+# Recovery-compatible overrides (the mock harness points these at fixtures).
+MOUNTS_FILE="${SAKURA_PROC_MOUNTS:-/proc/mounts}"
+DF_CMD="${SAKURA_DF:-df}"
+# Conservative upper bound for the boot-partition backup (device tree value).
+BACKUP_BOOT_BYTES_MAX="${SAKURA_BACKUP_BOOT_BYTES:-67108864}"
 
 LOG=""
 WORK=""
@@ -60,6 +66,9 @@ MANIFEST=""
 SRC=""
 METHOD=""
 ERR="/dev/null"
+DATA_FSTYPE=""
+BACKUP_KIND=""
+PREVIOUS_INSTALL=0
 
 # Required zip entries and their install modes/destinations.
 ROOTFS_ENTRY="images/rootfs.img.gz"
@@ -96,12 +105,12 @@ log_line() {
 }
 
 ui_print() {
-    if [ -n "$OUTFD" ]; then
-        echo "ui_print $*" > "$OUTFD" 2>/dev/null || true
-        echo "ui_print" > "$OUTFD" 2>/dev/null || true
+    # Fall back to stdout when the recovery fd is missing or unusable (the
+    # mock harness passes a synthetic fd so this path is exercised too).
+    if [ -n "$OUTFD" ] && { printf 'ui_print %s\nui_print\n' "$*" > "$OUTFD"; } 2>/dev/null; then
+        :
     else
-        echo "ui_print $*"
-        echo "ui_print"
+        printf 'ui_print %s\nui_print\n' "$*"
     fi
     log_line "$*"
 }
@@ -178,6 +187,44 @@ check_device() {
 }
 
 # ---------------------------------------------------------------- source detection
+# Classify a package path by its containing mount. Recovery-internal
+# locations (fuse_sideload's /sideload/package.zip, /tmp, /cache) are ADB
+# Sideload; everything else on a real removable/external mount is OTG. The
+# filesystem type list covers fuseblk/exFAT, hfs, udf and ext4 USB drives,
+# and the removable flag covers types not listed at all.
+classify_source() {
+    src="$1"
+    mp="$2"
+    fs="$3"
+    dev="$4"
+    case "$mp" in
+        /tmp|/tmp/*|/cache|/cache/*|/sideload|/sideload/*|*/sideload|*/sideload/*)
+            printf 'adb\n'
+            return 0
+            ;;
+    esac
+    case "$fs" in
+        vfat|msdos|exfat|ntfs|ntfs3|fuseblk*|fuse*|hfs|hfsplus|hfsx|udf|iso9660|ext2|ext3|ext4)
+            printf 'otg\n'
+            return 0
+            ;;
+    esac
+    case "$mp" in
+        /mnt|/mnt/*|/storage/*|/usb*|/otg*|/external_sd*)
+            printf 'otg\n'
+            return 0
+            ;;
+    esac
+    rdev="$(readlink -f "$dev" 2>/dev/null)"
+    node="$(basename "$rdev" 2>/dev/null)"
+    if [ -n "$node" ] && [ -r "/sys/block/$node/removable" ] \
+            && [ "$(cat "/sys/block/$node/removable" 2>/dev/null)" = "1" ]; then
+        printf 'otg\n'
+        return 0
+    fi
+    printf 'adb\n'
+}
+
 detect_source() {
     stage "Detecting installation source"
     SRC=""
@@ -205,36 +252,22 @@ detect_source() {
     if [ "$SOURCE_METHOD" != "auto" ]; then
         METHOD="$SOURCE_METHOD"
     else
-        METHOD="unknown"
-        BESTFS=""
-        BESTLEN=-1
-        if [ -r /proc/mounts ]; then
-            while read -r dev mp fs rest; do
-                case "$SRC" in
-                    "$mp"/*)
-                        if [ "${#mp}" -gt "$BESTLEN" ]; then
-                            BESTLEN="${#mp}"
-                            BESTFS="$fs"
-                        fi
-                        ;;
-                esac
-            done < /proc/mounts
+        match="$(mount_point_for_path "$SRC" 2>/dev/null)"
+        if [ -z "$match" ]; then
+            die "Cannot determine the installation source for $SRC (not on a known mount in $MOUNTS_FILE; set SAKURA_SOURCE_METHOD=otg or adb explicitly)."
         fi
-        case "$BESTFS" in
-            vfat|msdos|ntfs|exfat)
-                METHOD="otg"
-                ;;
-            *)
-                METHOD="adb"
-                ;;
-        esac
+        BMP="${match%%|*}"
+        rest="${match#*|}"
+        BSRC="${rest%%|*}"
+        BFS="${rest##*|}"
+        METHOD="$(classify_source "$SRC" "$BMP" "$BFS" "$BSRC")"
     fi
     case "$METHOD" in
         otg)
-            ui_print "[*] Installation source: USB OTG ($SRC)"
+            ui_print "[*] Installation source: USB OTG ($SRC, ${BFS:-?} at ${BMP:-?})"
             ;;
         adb)
-            ui_print "[*] Installation source: ADB Sideload ($SRC)"
+            ui_print "[*] Installation source: ADB Sideload ($SRC, ${BFS:-?} at ${BMP:-?})"
             ;;
         *)
             die "Cannot determine the installation source for $SRC"
@@ -341,40 +374,91 @@ setup_log() {
     : > "$LOG" 2>/dev/null || true
 }
 
+# real path (recovery has readlink; fall back to the path itself)
+realpath_or_self() {
+    rp="$(readlink -f "$1" 2>/dev/null)"
+    if [ -n "$rp" ]; then printf '%s\n' "$rp"; else printf '%s\n' "$1"; fi
+}
+
+# print "<mount point>|<source>|<filesystem>" for the mount that contains $1,
+# choosing the longest matching mount point from $MOUNTS_FILE.
+mount_point_for_path() {
+    [ -r "$MOUNTS_FILE" ] || return 1
+    awk -v p="$1" '
+        $2 != "" {
+            mp=$2
+            if (index(p, mp) == 1 && (mp == "/" || p == mp || substr(p, length(mp)+1, 1) == "/")) {
+                if (length(mp) > bestlen) { bestlen=length(mp); bmp=mp; bsrc=$1; bfs=$3 }
+            }
+        }
+        END { if (bestlen > 0) print bmp "|" bsrc "|" bfs; else exit 1 }
+    ' "$MOUNTS_FILE"
+}
+
+# print "<source> <filesystem>" of the mount at $1, or fail.
+mount_info_for() {
+    [ -r "$MOUNTS_FILE" ] || return 1
+    awk -v mp="$1" '
+        $2 == mp { print $1 " " $3; found=1; exit }
+        END { exit !found }
+    ' "$MOUNTS_FILE"
+}
+
+# Is the userdata partition itself mounted at $DATA_DIR?
+is_data_mounted() {
+    mount_info_for "$DATA_DIR" > /dev/null 2>&1
+}
+
+mount_source_matches_userdata() {
+    src="$1"
+    [ -n "$src" ] || return 1
+    if [ "$(realpath_or_self "$src")" = "$(realpath_or_self "$USERDATA_PART")" ]; then
+        return 0
+    fi
+    if [ "$(basename "$src")" = "$(basename "$USERDATA_PART")" ]; then
+        return 0
+    fi
+    case "$src" in
+        */by-name/userdata|*/by-name/userdata/*|*/userdata) return 0 ;;
+    esac
+    return 1
+}
+
 mount_data() {
     stage "Checking Data partition"
-    if [ ! -d "$DATA_DIR" ]; then
-        mount "$USERDATA_PART" "$DATA_DIR" >/dev/null 2>&1 || true
+    # A directory called /data is NOT the userdata partition: look it up in
+    # /proc/mounts and mount userdata only when it is not mounted already.
+    if ! is_data_mounted; then
+        ui_print "[*] /data is not mounted, mounting $USERDATA_PART"
+        if ! mount -t ext4 "$USERDATA_PART" "$DATA_DIR" 2> /dev/null; then
+            die "/data is not mounted and cannot be mounted from $USERDATA_PART. In recovery, decrypt userdata or fix it as ext4, then retry."
+        fi
+        if ! is_data_mounted; then
+            die "/data did not appear in $MOUNTS_FILE after mounting $USERDATA_PART"
+        fi
     fi
-    if [ ! -d "$DATA_DIR" ]; then
-        die "/data is not mounted. In recovery, decrypt userdata (enter PIN/pattern) or format it as ext4, then retry."
+    info="$(mount_info_for "$DATA_DIR")" || die "Cannot read the mount entry for $DATA_DIR from $MOUNTS_FILE"
+    SRC_DEV="${info% *}"
+    DATA_FSTYPE="${info##* }"
+    if ! mount_source_matches_userdata "$SRC_DEV"; then
+        die "Data is mounted at $DATA_DIR from '$SRC_DEV', not from $USERDATA_PART. Refusing to install onto the wrong partition."
     fi
-    ui_print "[*] /data mounted"
+    case "$DATA_FSTYPE" in
+        ext4)
+            ui_print "[*] /data mounted from $SRC_DEV as ext4"
+            ;;
+        *)
+            die "Unsupported filesystem: $DATA_DIR is mounted as '$DATA_FSTYPE' from $SRC_DEV, ext4 is required (no ext2/ext3/FBE/f2fs support in this port)."
+            ;;
+    esac
 }
 
 check_data_filesystem() {
     stage "Checking filesystem"
-    FOUND=0
-    if [ -r /proc/mounts ]; then
-        while read -r dev mp fs rest; do
-            if [ "$mp" = "$DATA_DIR" ]; then
-                case "$fs" in
-                    ext2|ext3|ext4)
-                        FOUND=1
-                        ;;
-                    *)
-                        die "Unsupported filesystem: /data is mounted as '$fs', ext4 is required (no FBE/f2fs support in this port)."
-                        ;;
-                esac
-                break
-            fi
-        done < /proc/mounts
-    fi
-    if [ "$FOUND" -ne 1 ]; then
-        if [ -n "${SAKURA_TESTING:-}" ]; then
-            return 0
-        fi
-        die "Data is not mounted as ext4 (no ext-family mount found for $DATA_DIR)."
+    info="$(mount_info_for "$DATA_DIR")" || die "Data is not mounted as ext4 (no mount entry for $DATA_DIR in $MOUNTS_FILE)."
+    DATA_FSTYPE="${info##* }"
+    if [ "$DATA_FSTYPE" != "ext4" ]; then
+        die "Unsupported filesystem: $DATA_DIR is mounted as '$DATA_FSTYPE', ext4 is required (no ext2/ext3/FBE/f2fs support in this port)."
     fi
     ui_print "[*] /data is mounted as ext4"
 }
@@ -391,26 +475,42 @@ check_data_writable() {
 # ---------------------------------------------------------------- storage check
 check_storage() {
     stage "Checking storage capacity"
-    total_bytes=0
-    for e in $ROOTFS_ENTRY $GSI_ENTRY $BUILDPROP_ENTRY; do
-        sz="$(mreq "sakura.manifest.size.$e")"
-        total_bytes=$((total_bytes + sz))
-    done
-    # 1 GiB of headroom covers ext4 metadata, the small metadata files and
-    # rounding; the payload is written once, straight to its final path.
-    total_bytes=$((total_bytes + 1073741824))
+    rootfs_bytes="$(mreq "sakura.manifest.size.$ROOTFS_ENTRY")"
+    gsi_bytes="$(mreq "sakura.manifest.size.$GSI_ENTRY")"
+    prop_bytes="$(mreq "sakura.manifest.size.$BUILDPROP_ENTRY")"
+    boot_bytes="$(mreq "sakura.manifest.size.$BOOT_ENTRY")"
+    # Staging holds every payload under $DATA_DIR before installation, and the
+    # final /data images plus the staged boot image plus its partition-sized
+    # backup coexist at the peak (the backup is taken just before flashing).
+    payload_bytes=$((rootfs_bytes + gsi_bytes + prop_bytes + boot_bytes))
+    backup_bytes="$BACKUP_BOOT_BYTES_MAX"
+    if [ -n "$BOOT_PART_SIZE_OVERRIDE" ]; then
+        case "$BOOT_PART_SIZE_OVERRIDE" in
+            ''|*[!0-9]*) ;;
+            *) backup_bytes="$BOOT_PART_SIZE_OVERRIDE" ;;
+        esac
+    fi
+    # ~8% of the payload covers ext4 metadata/reserved blocks; add 8 MiB for
+    # small files, journals and rounding; keep a 256 MiB safety margin.
+    overhead_bytes=$(( (payload_bytes + backup_bytes) / 12 + 8388608 ))
+    margin_bytes=268435456
+    total_bytes=$((payload_bytes + backup_bytes + overhead_bytes + margin_bytes))
     total_kb=$((total_bytes / 1024))
-    avail_kb="$(df -k "$DATA_DIR" 2>/dev/null | awk 'NR==2 {print $4}')"
+    # Fail closed: if df cannot establish the free space, abort BEFORE any
+    # extraction or boot modification.
+    if ! "$DF_CMD" -P -k "$DATA_DIR" > "$WORK/df.out" 2> "$ERR"; then
+        die "Storage preflight failed: cannot determine the free space of $DATA_DIR (df failed); refusing to extract payloads or touch boot."
+    fi
+    avail_kb="$(awk 'NR==2 {print $4}' "$WORK/df.out" 2>/dev/null)"
     case "$avail_kb" in
         ''|*[!0-9]*)
-            ui_print "[!] Could not read the free space of $DATA_DIR, continuing anyway."
-            return 0
+            die "Storage preflight failed: cannot read the free space of $DATA_DIR from df; refusing to extract payloads or touch boot."
             ;;
     esac
     if [ "$avail_kb" -lt "$total_kb" ]; then
-        die "Insufficient storage: need $((total_kb / 1024)) MiB free in $DATA_DIR, available $((avail_kb / 1024)) MiB. Free up space and retry."
+        die "Insufficient storage: need $((total_kb / 1024)) MiB free in $DATA_DIR (staging, final images, boot backup, ext4 overhead, 256 MiB margin), available $((avail_kb / 1024)) MiB. Free up space and retry."
     fi
-    ui_print "[*] Free space check passed ($((avail_kb / 1024)) MiB available, $((total_kb / 1024)) MiB needed)"
+    ui_print "[*] Free space check passed ($((avail_kb / 1024)) MiB available, $((total_kb / 1024)) MiB needed incl. staging, boot backup, ext4 overhead and margin)"
 }
 
 # ---------------------------------------------------------------- payload validation
@@ -508,12 +608,15 @@ install_payloads() {
     stage "Installing Ubuntu Touch rootfs"
     mkdir -p "$(dirname "$ROOTFS_DEST")" || die "Cannot create $(dirname "$ROOTFS_DEST")"
     mv -f "$STAGE_DIR/rootfs.img" "$ROOTFS_DEST" || die "Cannot install $ROOTFS_DEST"
+    verify_installed "$ROOTFS_ENTRY" "$ROOTFS_DEST"
     stage "Installing Android GSI image"
     mkdir -p "$(dirname "$GSI_DEST")" || die "Cannot create $(dirname "$GSI_DEST")"
     mv -f "$STAGE_DIR/android-rootfs.img" "$GSI_DEST" || die "Cannot install $GSI_DEST"
+    verify_installed "$GSI_ENTRY" "$GSI_DEST"
     stage "Installing remaining device files"
     mkdir -p "$(dirname "$BUILDPROP_DEST")" || die "Cannot create $(dirname "$BUILDPROP_DEST")"
     mv -f "$STAGE_DIR/sakura-ubuntu-touch-build.prop" "$BUILDPROP_DEST" || die "Cannot install $BUILDPROP_DEST"
+    verify_installed "$BUILDPROP_ENTRY" "$BUILDPROP_DEST"
 }
 
 # ---------------------------------------------------------------- boot image handling
@@ -581,6 +684,34 @@ create_boot_backup() {
     fi
     BACKUP="$BACKUP_DIR/$BACKUP_FILE"
     META="$BACKUP_DIR/$BACKUP_META"
+    # Never overwrite a valid existing backup: on a re-run the boot partition
+    # already holds the Halium image and must not replace the stock backup.
+    if [ -f "$BACKUP" ]; then
+        if [ ! -f "$META" ]; then
+            die "Existing boot backup $BACKUP has no metadata; refusing to overwrite it. Restore or remove it manually and retry."
+        fi
+        stored_sha="$(grep '^sha256=' "$META" 2>/dev/null | head -n 1 | cut -d= -f2-)"
+        actual_sha="$(sha256sum "$BACKUP" 2>/dev/null | sed 's/ .*//')"
+        if [ -z "$stored_sha" ] || [ "$stored_sha" != "$actual_sha" ]; then
+            die "Existing boot backup $BACKUP does not match its metadata; refusing to overwrite it. Restore or remove it manually and retry."
+        fi
+        BACKUP_KIND="$(grep '^backup_kind=' "$META" 2>/dev/null | head -n 1 | cut -d= -f2-)"
+        [ -n "$BACKUP_KIND" ] || BACKUP_KIND="stock"
+        if cmp -s "$BACKUP" "$BOOT_PART"; then
+            note "Existing $BACKUP_KIND boot backup matches the current boot partition"
+        else
+            note "Existing $BACKUP_KIND boot backup preserved; the current boot partition is NOT saved over it"
+        fi
+        ui_print "[*] Preserved existing boot backup $BACKUP (kind=$BACKUP_KIND)"
+        return 0
+    fi
+    if [ "${PREVIOUS_INSTALL:-0}" = "1" ]; then
+        BACKUP_KIND="halium-preinstall"
+        ui_print "[!] A previous Ubuntu Touch install exists and no stock boot backup was found."
+        ui_print "[!] Saving the current boot image as a pre-install (Halium) backup, NOT the stock Android image."
+    else
+        BACKUP_KIND="stock"
+    fi
     rm -f "$BACKUP"
     if ! dd if="$BOOT_PART" of="$BACKUP" bs=1M 2> "$ERR"; then
         rm -f "$BACKUP"
@@ -603,9 +734,10 @@ create_boot_backup() {
         echo "boot_partition=$BOOT_PART"
         echo "original_boot_size=$BACKUP_BYTES"
         echo "sha256=$BACKUP_SHA"
+        echo "backup_kind=$BACKUP_KIND"
         echo "verified=yes"
     } > "$META"
-    ui_print "[*] Boot backup created and verified at $BACKUP ($BACKUP_BYTES bytes)"
+    ui_print "[*] Boot backup created and verified at $BACKUP ($BACKUP_BYTES bytes, kind=$BACKUP_KIND)"
 }
 
 flash_boot() {
@@ -660,6 +792,13 @@ main() {
     mount_data
     check_data_filesystem
     check_data_writable
+    # Remember whether Ubuntu Touch was already installed (the build.prop
+    # marker) before this install writes it; a missing stock boot backup is
+    # then labelled halium-preinstall, not stock.
+    PREVIOUS_INSTALL=0
+    if [ -f "$BUILDPROP_DEST" ]; then
+        PREVIOUS_INSTALL=1
+    fi
     setup_work
     setup_log
     load_manifest
@@ -694,7 +833,8 @@ main() {
     ui_print "   2. First boot takes 5-10 minutes; the screen stays dark for a while."
     ui_print "   3. Kernel logs from a failed boot land in /data/pstore-logs (see docs)."
     ui_print ""
-    ui_print "  To go back to Android, flash $BACKUP from recovery:"
+    ui_print "  Boot backup: $BACKUP (kind=${BACKUP_KIND:-unknown})"
+    ui_print "  To restore it, flash it from recovery:"
     ui_print "    $BACKUP"
     ui_print "  or pull it and use 'fastboot flash boot boot-before-install.img'."
     ui_print ""

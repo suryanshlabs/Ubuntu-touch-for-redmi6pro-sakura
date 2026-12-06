@@ -88,8 +88,10 @@ sudo -E ./scripts/make-rootfs-image.sh  # ext4 rootfs image + device overlay
 
 Requirements: unlocked bootloader, OrangeFox/TWRP for sakura, **Android 9 firmware** installed
 (MIUI V12.0.4.0.PDMMIXM or any ROM with `ro.vendor.build.version.sdk=28`), `/data` formatted
-ext4 and not encrypted, and 5,728 MiB (about 5.7 GiB) free in `/data` — the exact figure the
-installer checks, computed from the zip's manifest.
+**ext4** (ext2/ext3 and f2fs are rejected) and not encrypted, and ~5,437 MiB free in
+`/data` — the exact figure the installer checks, computed from the zip's manifest and
+including payload staging, the boot backup, ext4 overhead and a 256 MiB margin. The
+installer fails closed when `df` cannot establish the free space.
 
 Before installation, manually in OrangeFox:
 
@@ -109,12 +111,16 @@ The same ZIP is used for both flash methods:
   Sideload mode, send the package; the recovery receives and executes it.
 
 After flashing, the common installer detects the source (OTG or ADB Sideload) from the
-package path, validates the zip against its manifest (entry, destination, mode, size,
-sha256), installs and verifies `/data/rootfs.img`, `/data/android-rootfs.img` and
-`/data/sakura-ubuntu-touch-build.prop`, creates a verified backup of the current boot
-partition at `/data/sakura-ut-backup/boot-before-install.img` (plus `.meta` and
-`install.log`), and only then flashes the Halium boot image last and reads the boot
-partition back. Full step-by-step instructions, including rollback:
+package path and its mount in `/proc/mounts` (fuseblk/exFAT OTG is recognised), and
+ADB Sideload is verified against the AOSP/TWRP contract (`update-binary <api>
+<status_fd> <package-path>`, with the package served at `/sideload/package.zip`). It
+validates the zip against its manifest (entry, destination, mode, size, sha256), mounts
+userdata only when it is not already mounted, requires ext4 strictly, installs and
+verifies `/data/rootfs.img`, `/data/android-rootfs.img` and
+`/data/sakura-ubuntu-touch-build.prop`, preserves any valid existing stock boot
+backup (never overwriting it with a Halium image; `.meta` records `backup_kind`),
+and only then flashes the Halium boot image last and reads the boot partition back.
+Full step-by-step instructions, including rollback:
 [docs/INSTALL_ME.md](docs/INSTALL_ME.md).
 
 ## Hardware status
