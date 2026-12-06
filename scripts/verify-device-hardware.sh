@@ -214,6 +214,44 @@ lomiri|the UI shell itself
             fi
         done
 
+        # ---- 3b2. the udev rules FILE inside the rootfs, not just its source in the
+        # overlay. A build can integrate the device tarball and still ship a stale copy of
+        # the rules: release v0.1.8 did exactly that, its rootfs.img carried the
+        # pre-audit file while the repository already had the fix. Compare the installed
+        # text against the audited source, and re-run the input checks on it.
+        echo "   installed udev rules"
+        INSTALLED_RULES=""
+        INSTALLED_PATH=""
+        for cand in /usr/lib/udev/rules.d/70-sakura.rules /lib/udev/rules.d/70-sakura.rules; do
+            text="$(catfile "$cand")"
+            if [ -n "$text" ]; then
+                INSTALLED_RULES="$text"
+                INSTALLED_PATH="$cand"
+                break
+            fi
+        done
+        if [ -z "$INSTALLED_RULES" ]; then
+            fail "70-sakura.rules is not installed in the rootfs (every node it covers stays root-only)"
+        else
+            INSTALLED_TEXT="$(printf '%s\n' "$INSTALLED_RULES" | grep -vE '^[[:space:]]*(#|$)')"
+            if [ "$INSTALLED_TEXT" = "$RULE_TEXT" ]; then
+                pass "$INSTALLED_PATH is exactly the audited rules file"
+            else
+                fail "$INSTALLED_PATH differs from the audited source (stale overlay copy?)"
+            fi
+            # Restated against the shipped file: the fix has to survive into the image, not
+            # only exist in the repository.
+            has_re "$INSTALLED_TEXT" 'KERNEL=="event\*".*GROUP="android_input"' \
+                && pass "rootfs: event* -> android_input (phablet keeps the touchscreen)" \
+                || fail "rootfs: event* is not assigned android_input: touch is gone for phablet"
+            if has_re "$INSTALLED_TEXT" 'GROUP="(input|render)"'; then
+                fail "rootfs: a rule still assigns a node to the empty input/render group"
+            fi
+            has_re "$INSTALLED_TEXT" 'KERNEL=="kgsl-3d0".*GROUP="android_graphics"' \
+                && pass "rootfs: kgsl-3d0 -> android_graphics" \
+                || fail "rootfs: kgsl-3d0 is not exposed to android_graphics"
+        fi
+
         # ---- 3c. services that must be installed and enabled, per subsystem.
         echo "   services"
         UNITS='
@@ -289,15 +327,80 @@ graphical.target.wants/repowerd.service
         fi
 
         # ---- 3e. stock-rootfs defects this port has to work around.
+        echo "   zram swap"
         ZRAM="$(catfile /lib/systemd/system/zram-touch.service)"
-        if has "$ZRAM" "Requisite=android-lxc-config.service"; then
+        ZRAM_DROPIN="$(catfile /etc/systemd/system/zram-touch.service.d/override.conf)"
+        DROPIN_TEXT="$(printf '%s\n' "$ZRAM_DROPIN" | grep -vE '^[[:space:]]*(#|$)')"
+        if [ -z "$ZRAM" ]; then
+            fail "zram-touch.service is missing from the rootfs: no compressed swap on 3 GB of RAM"
+        elif has "$ZRAM" "Requisite=android-lxc-config.service"; then
+            # The stock unit names a unit that does not exist; a Requisite that cannot be
+            # loaded fails the whole start job, so zram never comes up. The drop-in has to
+            # name the unit that really exists and keep the ordering consistent with it.
             if has "$(lsdir /lib/systemd/system)" "android-lxc-config.service"; then
-                pass "zram-touch.service requisite resolves"
-            elif [ -n "$(catfile /etc/systemd/system/zram-touch.service.d/override.conf)" ]; then
-                pass "zram-touch.service broken requisite is repaired by the device overlay"
+                pass "zram-touch.service requisite resolves (android-lxc-config.service exists)"
+            elif [ -z "$DROPIN_TEXT" ]; then
+                fail "zram-touch.service Requisite=android-lxc-config.service does not exist and there is no drop-in"
+            elif ! has "$DROPIN_TEXT" "Requisite=lxc-android-config.service"; then
+                fail "zram drop-in does not set Requisite=lxc-android-config.service"
+            elif has "$DROPIN_TEXT" "android-lxc-config.service"; then
+                fail "zram drop-in still references android-lxc-config.service"
             else
-                fail "zram-touch.service Requisite=android-lxc-config.service does not exist (zram swap never starts)"
+                pass "zram drop-in resets Requisite to lxc-android-config.service"
+                has "$DROPIN_TEXT" "After=lxc-android-config.service" \
+                    && pass "zram drop-in also fixes After= (ordering matches the requisite)" \
+                    || fail "zram drop-in fixes Requisite but not After: the start order is undefined"
             fi
+        else
+            pass "zram-touch.service has no dangling Requisite"
+        fi
+        ZRAM_ENABLED=0
+        for d in /etc/systemd/system/multi-user.target.wants /etc/systemd/system/sysinit.target.wants; do
+            if has "$(lsdir "$d")" "zram-touch.service"; then
+                pass "zram-touch.service is enabled ($d/zram-touch.service)"
+                ZRAM_ENABLED=1
+                break
+            fi
+        done
+        if [ "$ZRAM_ENABLED" -eq 0 ] && [ -n "$ZRAM" ]; then
+            fail "zram-touch.service has no enable symlink: it is installed but never started"
+        fi
+
+        # Every enable symlink must resolve in the image. systemd skips a link whose target
+        # is missing, so a dangling one silently disables what it looks like it enables.
+        BROKEN=0
+        for d in /etc/systemd/system/multi-user.target.wants \
+                 /etc/systemd/system/graphical.target.wants \
+                 /etc/systemd/system/sysinit.target.wants \
+                 /etc/systemd/system/bluetooth.target.wants; do
+            case "$RF_KIND" in
+                dir)
+                    for link in "$ROOTFS$d"/*; do
+                        [ -L "$link" ] || continue
+                        if [ ! -e "$link" ]; then
+                            fail "broken enable symlink $d/$(basename "$link")"
+                            BROKEN=$((BROKEN + 1))
+                        fi
+                    done
+                    ;;
+                img)
+                    NAMES="$(debugfs -R "ls -l $d" "$ROOTFS" 2>/dev/null \
+                        | awk '$2 ~ /^[0-9]*7[0-9][0-9]$/ && $NF != "." && $NF != ".." {print $NF}')"
+                    for name in $NAMES; do
+                        dest="$(debugfs -R "stat $d/$name" "$ROOTFS" 2>/dev/null \
+                            | sed -n 's/.*Fast link dest: "\(.*\)"/\1/p')"
+                        [ -n "$dest" ] || continue
+                        if ! lsdir "$(dirname "$dest")" \
+                             | awk -v n="$(basename "$dest")" '$NF == n { found = 1 } END { exit !found }'; then
+                            fail "broken enable symlink $d/$name -> $dest (systemd skips it)"
+                            BROKEN=$((BROKEN + 1))
+                        fi
+                    done
+                    ;;
+            esac
+        done
+        if [ "$BROKEN" -eq 0 ]; then
+            pass "every enable symlink in the rootfs resolves"
         fi
     fi
 fi
@@ -480,6 +583,61 @@ PY
             || fail "cmdline lost firmware_class.path: vendor firmware (GPU/Wi-Fi/BT) will not load"
         has "$CMDLINE" "androidboot.selinux=permissive" \
             && warn "cmdline still boots SELinux permissive (bring-up only, do not ship)"
+
+        # ---- 6b. the config embedded in the packaged boot image itself.
+        # `autoconf.h` says what the build directory compiled; this says what a phone
+        # would actually run. v0.1.5 shipped a boot image built from the right tree but
+        # carrying another ramdisk, so the artifact has to be read, not assumed.
+        echo "   kernel config inside $BOOT"
+        BOOTCFG="$(mktemp)"
+        if python3 - "$BOOT" "$BOOTCFG" <<'PY'
+import struct, sys, zlib
+data = open(sys.argv[1], 'rb').read()
+if data[:8] != b'ANDROID!':
+    sys.exit(1)
+ksize = struct.unpack('<I', data[8:12])[0]
+obj = zlib.decompressobj(16 + zlib.MAX_WBITS)
+kernel = obj.decompress(data[2048:2048 + ksize])
+i = kernel.find(b'IKCFG_ST')
+if i < 0:
+    sys.exit(1)
+j = kernel.find(b'IKCFG_ED', i)
+open(sys.argv[2], 'wb').write(zlib.decompress(kernel[i + 8:j], 16 + zlib.MAX_WBITS))
+PY
+        then
+            # subsystem|option
+            PACKED='
+Bluetooth core|CONFIG_BT
+Bluetooth transport (/dev/vhci)|CONFIG_BT_HCIVHCI
+Bluetooth LE|CONFIG_BT_LE
+Bluetooth RFCOMM|CONFIG_BT_RFCOMM
+Bluetooth PAN/BNEP|CONFIG_BT_BNEP
+Bluetooth HID|CONFIG_BT_HIDP
+Console hand-off|CONFIG_VT
+Console hand-off|CONFIG_VT_CONSOLE
+Console hand-off|CONFIG_FRAMEBUFFER_CONSOLE
+devtmpfs|CONFIG_DEVTMPFS
+devtmpfs|CONFIG_DEVTMPFS_MOUNT
+overlayfs|CONFIG_OVERLAY_FS
+user namespaces|CONFIG_USER_NS
+Android binder|CONFIG_ANDROID_BINDER_IPC
+GPU (KGSL)|CONFIG_QCOM_KGSL
+GPU memory (ION)|CONFIG_ION_MSM
+display (MDSS framebuffer)|CONFIG_FB_MSM_MDSS
+zram|CONFIG_ZRAM
+'
+            while IFS='|' read -r sub opt; do
+                [ -n "$opt" ] || continue
+                if grep -qxF "${opt}=y" "$BOOTCFG"; then
+                    pass "packaged boot image: $sub ($opt)"
+                else
+                    fail "packaged boot image lacks ${opt}=y ($sub)"
+                fi
+            done <<<"$PACKED"
+        else
+            fail "could not read an embedded config out of $BOOT: the packaged kernel's options are unproven"
+        fi
+        rm -f "$BOOTCFG"
     fi
 fi
 

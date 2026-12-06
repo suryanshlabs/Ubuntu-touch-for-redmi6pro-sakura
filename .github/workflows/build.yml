@@ -136,6 +136,64 @@ jobs:
       - name: Assemble flashable zip
         run: ./scripts/build-zip.sh
 
+      # The audit above reads out/boot.img and out/rootfs.img; this proves the zip a user
+      # downloads carries those exact bytes and every payload the installer expects. A zip
+      # assembled from a stale staging directory would otherwise pass unnoticed.
+      - name: Verify the packaged zip carries the audited kernel and rootfs
+        run: |
+          python3 - <<'PY'
+          import glob, hashlib, sys, zipfile
+          zip_path = sorted(glob.glob('dist/*.zip'))[-1]
+
+          def sha_file(path):
+              h = hashlib.sha256()
+              with open(path, 'rb') as f:
+                  for chunk in iter(lambda: f.read(1 << 20), b''):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          def sha_entry(zf, name):
+              h = hashlib.sha256()
+              with zf.open(name) as f:
+                  for chunk in iter(lambda: f.read(1 << 20), b''):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          required = [
+              'META-INF/com/google/android/update-binary',
+              'META-INF/com/google/android/updater-script',
+              'META-INF/sakura/manifest',
+              'META-INF/sakura/build.prop',
+              'partitions/boot.img',
+              'images/rootfs.img.gz',
+              'images/android-rootfs.img',
+              'device_sakura.tar.xz',
+          ]
+          problems = 0
+          with zipfile.ZipFile(zip_path) as zf:
+              names = set(zf.namelist())
+              for name in required:
+                  if name in names:
+                      print(f'  ok      {name} is in {zip_path}')
+                  else:
+                      print(f'  FAIL    {name} is missing from {zip_path}')
+                      problems += 1
+              pairs = [
+                  ('partitions/boot.img', 'out/boot.img'),
+                  ('images/rootfs.img.gz', 'out/rootfs.img.gz'),
+              ]
+              for entry, path in pairs:
+                  if entry not in names:
+                      continue
+                  if sha_entry(zf, entry) == sha_file(path):
+                      print(f'  ok      {entry} is byte-identical to the audited {path}')
+                  else:
+                      print(f'  FAIL    {entry} differs from the audited {path}')
+                      problems += 1
+          print(f'zip verification: {problems} problem(s) in {zip_path}')
+          sys.exit(1 if problems else 0)
+          PY
+
       - name: Show artifacts
         run: |
           ls -lh out/ dist/
@@ -177,6 +235,36 @@ jobs:
             Ubuntu Touch 24.04 (Halium 9, arm64) for Xiaomi Redmi 6 Pro (`sakura`).
 
             Build commit: `${{ github.sha }}`
+
+            **v0.1.9-beta is the first integrated hardware-testing candidate.** A
+            source-level audit of the whole device (`docs/HARDWARE_AUDIT.md`) found and fixed
+            three defects in what this zip ships; nothing below has been tried on a phone.
+
+            1. **Bluetooth had no transport at all.** `sakura_defconfig` left
+               `CONFIG_BT_HCIVHCI` and `CONFIG_BT_LE` unset while `bluebinder.service`
+               expects `/dev/vhci`, and this zip ships no kernel modules. `device/halium.config`
+               now pins `BT_HCIVHCI`, `BT_LE`, `BT_RFCOMM`, `BT_RFCOMM_TTY`, `BT_BNEP` and
+               `BT_HIDP`, and the build fails unless the packaged `boot.img`'s own embedded
+               config carries them.
+            2. **The touchscreen was taken away from `phablet`.** `70-sakura.rules`
+               reassigned `/dev/input/event*` to `GROUP="input"`, which exists in the Ubuntu
+               Touch rootfs with no members, overriding Halium's `android_input`. The rules
+               keep `android_input` now; the same file also stopped assigning
+               `/dev/kgsl-3d0` to the nonexistent `graphics` group and now uses
+               `android_graphics`.
+            3. **zram never started.** The stock `zram-touch.service` requires
+               `android-lxc-config.service`, which no unit provides; a device drop-in points
+               it (and its `After=`) at `lxc-android-config.service`.
+
+            The build now audits the artifacts instead of trusting the config: it reads the
+            kernel config out of the finished `boot.img`, compares the udev rules and the zram
+            drop-in inside the generated `rootfs.img` against the audited sources, checks every
+            enable symlink resolves, and verifies the assembled zip carries those exact bytes.
+
+            **Still unverified on hardware:** boot, panel, touch, GPU acceleration
+            (EGL/GLES renderer), Wi-Fi, Bluetooth, SIM/calls/SMS, audio, camera, GPS, sensors,
+            USB/OTG, suspend/resume and battery. `docs/DEVICE_TEST_CHECKLIST.md` lists the
+            commands and pass criteria for each; every item is pending.
 
             **Changes since v0.1.8-beta.**
             * one common installer backend (`META-INF/com/google/android/update-binary`) is

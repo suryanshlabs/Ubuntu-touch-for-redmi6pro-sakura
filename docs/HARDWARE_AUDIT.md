@@ -159,9 +159,21 @@ MISSING because Ubuntu Touch ships no fingerprint daemon (§2 row 16).
 
 ## 5. What the artifacts contain now, and what still needs a rebuild
 
-`scripts/verify-device-hardware.sh` reports **0 problems, 1 warning** (SELinux permissive)
-against: the fixed source tree, a rootfs image rebuilt with this overlay, the shipped
-device tarball, and the boot image. The warning is the known bring-up limitation in §4.
+`scripts/verify-device-hardware.sh` reads the finished artifacts, not only the sources: it
+extracts the kernel config from the packaged `boot.img` itself, compares the installed
+`70-sakura.rules` and the zram drop-in inside the generated `rootfs.img` against the audited
+sources, resolves every enable symlink in the image, and (in CI, after `build-zip.sh`) checks
+that the assembled zip carries those exact bytes. `autoconf.h` alone is never treated as
+proof of what the phone would run.
+
+Against the artifacts in this workspace it reports **7 problems, 1 warning**, and all seven
+are the one defect: the kernel in `build-in/boot.img` predates defect 1's fix, so
+`CONFIG_BT_HCIVHCI`, `CONFIG_BT_LE`, `CONFIG_BT_RFCOMM`, `CONFIG_BT_BNEP` and
+`CONFIG_BT_HIDP` are missing from both the extracted config and the boot image's embedded
+copy. The warning is the known bring-up limitation in §4. As the positive control for the
+new check, the same run against a synthetic boot image whose embedded config carries the
+fragment reports 0 problems; against the shipped boot image it fails exactly those five
+options.
 
 The **kernel** in `build-in/boot.img` predates defect 1's fix, and this environment cannot
 build a 4.9 ARM kernel (no toolchain, no root). Therefore:
@@ -172,8 +184,9 @@ build a 4.9 ARM kernel (no toolchain, no root). Therefore:
   (sha256 `c5939dbc…`) to the image whose `/usr/lib/udev/rules.d/70-sakura.rules` and
   `zram-touch.service.d/override.conf` were read back with `debugfs`;
 * **Bluetooth needs the next CI build**, which merges `device/halium.config` into the
-  kernel config; the audit will then report `Bluetooth transport: CONFIG_BT_HCIVHCI` as ok.
-  Until that build exists, Bluetooth on the phone is still dead.
+  kernel config. The audit will then extract the config from the new `boot.img` and report
+  the five Bluetooth options as ok; the build fails if it cannot. Until that build exists,
+  Bluetooth on the phone is still dead.
 
 ---
 
