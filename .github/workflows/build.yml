@@ -102,6 +102,14 @@ jobs:
           ./scripts/verify-kernel-config.sh
           workdir/downloads/KERNEL_OBJ/include/generated/autoconf.h
 
+      # Source-level GPU audit: KGSL/ION/MDSS in the fragment and the built config, the
+      # libhybris udev rules, and (once the rootfs exists) the Mir platform plugin and EGL
+      # vendor selection. It cannot prove acceleration; that needs a physical device.
+      - name: Audit the GPU stack (source level)
+        run: >
+          ./scripts/verify-gpu-stack.sh
+          --config workdir/downloads/KERNEL_OBJ/include/generated/autoconf.h
+
       - name: Fetch Ubuntu Touch rootfs and Halium 9 GSI
         run: ./scripts/fetch-prebuilts.sh
 

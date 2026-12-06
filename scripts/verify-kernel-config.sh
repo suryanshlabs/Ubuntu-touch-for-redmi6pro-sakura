@@ -91,6 +91,18 @@ REQUIRED=(
     CONFIG_ANDROID_BINDER_IPC=y
     CONFIG_ASHMEM=y
     CONFIG_SECURITY_SELINUX=y
+    # GPU/display: the Android KGSL + ION + MDSS path Mir's graphics-android2 platform
+    # needs. There is no CONFIG_DRM on this tree, so these are the only GPU options that
+    # matter; without them the port falls back to llvmpipe and Lomiri has no acceleration.
+    CONFIG_QCOM_KGSL=y
+    CONFIG_QCOM_KGSL_IOMMU=y
+    CONFIG_ION=y
+    CONFIG_ION_MSM=y
+    CONFIG_DMA_SHARED_BUFFER=y
+    CONFIG_SYNC_FILE=y
+    CONFIG_FB=y
+    CONFIG_FB_MSM=y
+    CONFIG_FB_MSM_MDSS=y
 )
 
 # Binder devices the libhybris/Android side expects (order-insensitive check).

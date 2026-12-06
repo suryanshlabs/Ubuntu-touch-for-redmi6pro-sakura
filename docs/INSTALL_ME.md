@@ -311,6 +311,7 @@ or from OrangeFox: *Install image -> boot-before-install.img -> Boot*.
 | `adb` works, then the phone reboots by itself | the initramfs mounted `/data` but could not find or mount `/data/rootfs.img`; reflash the zip and check `/data/sakura-ut-backup/install.log` |
 | Boot loop after the logo, then recovery | rootfs image missing/corrupt: check `/data/rootfs.img` is exactly 4,294,967,296 bytes |
 | Black screen, `adb` works, no UI | Mir/Adreno problem — check `adb shell systemctl status lomiri`, `journalctl -b` |
+| UI appears but scrolling and animations stutter badly | the compositor may be on the llvmpipe software renderer. Check `eglinfo -B`: a renderer of `llvmpipe`/`softpipe` means EGL did not reach the Adreno driver. Confirm `/dev/kgsl-3d0` is `root:android_graphics 0660`; see [GPU_AUDIT.md](GPU_AUDIT.md) |
 | Wi-Fi/modem dead, everything else fine | the Halium 9 GSI is not matching the Android 9 vendor blobs; flash MIUI V12.0.4.0.PDMMIXM (SDK 28 vendor) and reinstall |
 | Touch inverted / wrong axis | panel variant; needs a device-specific kernel dts fix, see `docs/PORTING_LOG.md` |
 

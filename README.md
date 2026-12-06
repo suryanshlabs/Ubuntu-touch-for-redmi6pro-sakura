@@ -130,6 +130,7 @@ No build has reached userspace yet, so this table is a **plan**, not a result:
 | Feature | Status |
 | --- | --- |
 | Display, touch | untested |
+| GPU acceleration (Adreno 506 / KGSL) | untested on hardware; graphics stack audited at source level, see [docs/GPU_AUDIT.md](docs/GPU_AUDIT.md) |
 | Wi-Fi, Bluetooth | untested |
 | Cellular, SMS, data | untested |
 | Audio, mic, speaker | untested |
@@ -156,6 +157,8 @@ has run and someone flashes it.
 │   ├── overlay/system/...        rootfs overlay: deviceinfo YAML, udev rules
 │   └── ramdisk-recovery-overlay/ overlay for a future UBports recovery
 ├── kernel/README.md              which kernel, why, what is still open
+├── docs/GPU_AUDIT.md             graphics stack audit (KGSL/libhybris/Mir), what is unverified
+├── scripts/verify-gpu-stack.sh   source-level GPU audit, run in CI before the build
 ├── proprietary/README.md         vendor blobs: where they come from, how to extract
 ├── installer/                    recovery installer (update-binary + updater-script)
 ├── scripts/

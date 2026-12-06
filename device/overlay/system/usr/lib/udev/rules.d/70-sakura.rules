@@ -5,11 +5,26 @@
 # (Mir, PulseAudio, sensorfw, lomiri-system-settings) need non-root access to them.
 
 # --- Graphics (Adreno 506 via libhybris)
-KERNEL=="kgsl-3d0", MODE="0660", GROUP="graphics"
-SUBSYSTEM=="graphics", KERNEL=="kgsl*", MODE="0660", GROUP="graphics"
+#
+# drivers/gpu/msm/kgsl.c registers its class as "kgsl" (class_create(THIS_MODULE,
+# "kgsl")), NOT "graphics", so a SUBSYSTEM=="graphics" match never fires for the GPU.
+# The rule has to match on the kernel name instead.
+#
+# The group must exist: this rootfs has android_graphics (gid 1003, phablet is a
+# member, the same group Android's ueventd uses for /dev/graphics/*) and render
+# (gid 125, empty). It has no "graphics" group, so GROUP="graphics" left the node
+# root-only and every GL client fell back to software rendering.
+KERNEL=="kgsl-3d0", GROUP="android_graphics", MODE="0660"
+KERNEL=="kgsl-2d*", GROUP="android_graphics", MODE="0660"
+KERNEL=="kgsl", GROUP="android_graphics", MODE="0660"
+# ION is the buffer allocator gralloc hands to libhybris; the GSI's ueventd.rc
+# already opens /dev/kgsl 0666, but /dev/ion is only reachable through this rule.
+KERNEL=="ion", GROUP="android_graphics", MODE="0660"
 KERNEL=="msm_vidc*", MODE="0660", GROUP="video"
 
 # --- Display / framebuffer
+# CONFIG_FB_MSM_MDSS provides the framebuffer (there is no CONFIG_DRM in this
+# kernel, so no /dev/dri/card0 and no DRM render node).
 SUBSYSTEM=="graphics", KERNEL=="fb*", MODE="0660", GROUP="video"
 
 # --- Camera (two sensors: imx486 main, ov5675 front)
