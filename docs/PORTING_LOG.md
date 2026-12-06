@@ -6,6 +6,51 @@ time · **[blocked]** needs something outside the repository.
 
 ---
 
+## 2026-12-06 — whole-device audit: no Bluetooth transport, a touch-permission regression, zram dead
+
+**[done]** The port was audited subsystem by subsystem against the artifacts it actually
+builds (`boot.img` kernel config and DTBs, `rootfs.img` via `debugfs`, the device tarball)
+instead of against configuration files. Three defects were reproduced and fixed; the full
+matrix, evidence and limitations are in `docs/HARDWARE_AUDIT.md`, and
+`scripts/verify-device-hardware.sh` now enforces all of it in CI.
+
+**1. The shipped kernel had no Bluetooth transport at all.** `# CONFIG_BT_HCIVHCI is not
+set` and `# CONFIG_BT_LE is not set`, while the rootfs enables `bluebinder.service`, which
+needs `/dev/vhci` to proxy the Android Bluetooth HAL to BlueZ. `CONFIG_BT_HCIUART` is off
+too, so there was no alternative path. `device/halium.config` now pins `BT_HCIVHCI` and the
+host-side profiles (`BT_LE`, `BT_RFCOMM`, `BT_RFCOMM_TTY`, `BT_BNEP`, `BT_HIDP`), and both
+`verify-kernel-config.sh` and `verify-device-hardware.sh` assert them. **[open]** the kernel
+in the current artifact predates this, so Bluetooth stays dead until the next CI build.
+
+**2. `70-sakura.rules` took the touchscreen away from `phablet`.** It reassigned
+`/dev/input/event*` to `GROUP="input"`, a group that exists in the rootfs with no members,
+overriding `65-android.rules`' `android_input` (which `phablet` is in). Input devices are
+not `uaccess`-tagged, so that is the access path. Fixed, and the checker now fails on any
+rule that names an empty group. The dead `SUBSYSTEM=="fpc1020"` rule was replaced by a
+`goodix_fp` rule (the FPC driver creates no device node).
+
+**3. zram never started.** The stock `zram-touch.service` has
+`Requisite=android-lxc-config.service`, which does not exist in the image (the unit is
+`lxc-android-config.service`), so the start job failed on 3 GB of RAM. A systemd drop-in in
+`device/overlay` resets the name without touching the unit's logic.
+
+**Verification.** `verify-device-hardware.sh`: 0 problems / 1 warning (SELinux still
+permissive) against the fixed tree and a rootfs rebuilt with the overlay;
+`verify-gpu-stack.sh`: 0 warnings; `verify-kernel-config.sh`: 39/39 on the fixed config and
+the expected 2 failures on the pre-fix one (negative control); installer mock suite 98/98
+unchanged. The zip was rebuilt locally with the patched rootfs and its embedded
+`images/rootfs.img.gz` is byte-identical to the image whose rules and drop-in were read
+back with `debugfs`.
+
+**Deliberately not changed:** no DRM/freedreno, no swap, no governor change, no removal of
+`lpm_levels.sleep_disabled=1`, no SELinux enforcing — each needs device measurements or a
+policy, and each is written up in `docs/HARDWARE_AUDIT.md` §4.
+
+**[open]** Nothing is WORKING: the phone has never booted this port. Every remaining claim
+is in `docs/DEVICE_TEST_CHECKLIST.md`.
+
+---
+
 ## 2026-11-26 (latest) — kernel, tarball and rootfs image all build
 
 Run `45882123129` reached and passed the two steps that had never run before:

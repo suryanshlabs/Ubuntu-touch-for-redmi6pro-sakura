@@ -125,21 +125,28 @@ Full step-by-step instructions, including rollback:
 
 ## Hardware status
 
-No build has reached userspace yet, so this table is a **plan**, not a result:
+No build has reached userspace yet, so **no row is "working"**. What the table records is
+whether the port ships the pieces a feature needs; the full evidence per row, the defects
+that were found and what still needs the phone are in
+[docs/HARDWARE_AUDIT.md](docs/HARDWARE_AUDIT.md).
 
 | Feature | Status |
 | --- | --- |
-| Display, touch | untested |
-| GPU acceleration (Adreno 506 / KGSL) | untested on hardware; graphics stack audited at source level, see [docs/GPU_AUDIT.md](docs/GPU_AUDIT.md) |
-| Wi-Fi, Bluetooth | untested |
-| Cellular, SMS, data | untested |
-| Audio, mic, speaker | untested |
-| Camera | untested |
-| Fingerprint | untested |
-| Sensors, vibration | untested |
+| Boot chain, display, touch | configured at source level; never booted |
+| GPU acceleration (Adreno 506 / KGSL) | configured; **acceleration unverified** — [docs/GPU_AUDIT.md](docs/GPU_AUDIT.md) |
+| CPU, RAM, zram | configured; stock zram unit's dangling `Requisite` repaired by a device overlay |
+| Wi-Fi | configured (prima/pronto built in, firmware comes from the phone's vendor partition) |
+| Bluetooth / BLE | was **broken** in the shipped kernel (no `/dev/vhci`, no BLE); fixed in `device/halium.config`, **needs a kernel rebuild** |
+| Cellular, SMS, data | configured (oFono + RIL binder plugin + `[ril_0]`) |
+| Audio, mic, speaker | configured (WCD9335/QDSP6 + PulseAudio `module-droid`) |
+| Camera | configured (Android camera HAL via `cameraplugin-aal`) |
+| Fingerprint | **missing**: kernel drivers exist, Ubuntu Touch ships no fingerprint daemon |
+| Sensors, GPS, vibration | configured (SSC + sensorfw, location-service, qpnp vibrator) |
+| USB / OTG / charging | configured (gadget configfs, dwc3 dual role, usb-moded) |
+| Suspend / resume, battery life | unknown — needs the phone; see [docs/DEVICE_TEST_CHECKLIST.md](docs/DEVICE_TEST_CHECKLIST.md) |
 
 Each row gets a real result in [docs/PORTING_LOG.md](docs/PORTING_LOG.md) once the build
-has run and someone flashes it.
+has run and someone flashes it and works through the on-device checklist.
 
 ## Repository layout
 
@@ -154,11 +161,14 @@ has run and someone flashes it.
 ├── overlay/README.md             port-root overlay required by the upstream tarball script
 ├── device/
 │   ├── halium.config             kernel config fragment (binder, namespaces, cgroups)
-│   ├── overlay/system/...        rootfs overlay: deviceinfo YAML, udev rules
+│   ├── overlay/system/...        rootfs overlay: deviceinfo YAML, udev rules, zram drop-in
 │   └── ramdisk-recovery-overlay/ overlay for a future UBports recovery
 ├── kernel/README.md              which kernel, why, what is still open
 ├── docs/GPU_AUDIT.md             graphics stack audit (KGSL/libhybris/Mir), what is unverified
+├── docs/HARDWARE_AUDIT.md        whole-device audit: every subsystem, defect, and limit
+├── docs/DEVICE_TEST_CHECKLIST.md the tests that need a real sakura, with commands
 ├── scripts/verify-gpu-stack.sh   source-level GPU audit, run in CI before the build
+├── scripts/verify-device-hardware.sh  source-level whole-device audit, run in CI
 ├── proprietary/README.md         vendor blobs: where they come from, how to extract
 ├── installer/                    recovery installer (update-binary + updater-script)
 ├── scripts/

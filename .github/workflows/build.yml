@@ -121,6 +121,18 @@ jobs:
       - name: Free the rootfs tarball (not needed once the image exists)
         run: rm -f ota/ubuntu-touch-android9plus-rootfs-arm64.tar.gz && df -h /
 
+      # Whole-device source-level audit: every hardware subsystem's kernel option, package,
+      # service, udev group and Halium integration, against the artifacts this run just
+      # built. It cannot prove anything works on the phone (Level C), but it fails the build
+      # when a driver, service or permission silently disappears. See docs/HARDWARE_AUDIT.md.
+      - name: Audit the whole device (source level)
+        run: >
+          ./scripts/verify-device-hardware.sh
+          --config workdir/downloads/KERNEL_OBJ/include/generated/autoconf.h
+          --rootfs out/rootfs.img
+          --device-tar out/device_sakura.tar.xz
+          --boot out/boot.img
+
       - name: Assemble flashable zip
         run: ./scripts/build-zip.sh
 

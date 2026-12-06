@@ -103,6 +103,12 @@ REQUIRED=(
     CONFIG_FB=y
     CONFIG_FB_MSM=y
     CONFIG_FB_MSM_MDSS=y
+    # Bluetooth: Ubuntu Touch's BlueBinder proxies the Android Bluetooth HAL to BlueZ
+    # through the kernel VHCI driver. sakura_defconfig leaves both of these unset, and
+    # this port ships no modules, so without them Bluetooth cannot work at all
+    # (docs/HARDWARE_AUDIT.md). BT_LE covers BLE peripherals.
+    CONFIG_BT_HCIVHCI=y
+    CONFIG_BT_LE=y
 )
 
 # Binder devices the libhybris/Android side expects (order-insensitive check).

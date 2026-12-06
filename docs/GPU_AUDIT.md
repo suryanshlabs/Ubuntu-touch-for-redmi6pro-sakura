@@ -2,6 +2,11 @@
 
 **Status: source-level audit complete; hardware acceleration NOT verified.**
 
+> Follow-up: the whole-device audit ([docs/HARDWARE_AUDIT.md](HARDWARE_AUDIT.md)) found that
+> the same udev file was also reassigning `/dev/input/event*` to an empty group, and that the
+> kernel lacked the VHCI driver BlueBinder needs. Both are fixed there; this document is kept
+> as the graphics-specific record.
+
 Nothing in this document claims that GPU acceleration works on a real phone. No Redmi 6 Pro
 was available, so every statement below is either (a) read out of the artifacts this repo
 builds, or (b) read out of the kernel/vendor source the port is built on. The section

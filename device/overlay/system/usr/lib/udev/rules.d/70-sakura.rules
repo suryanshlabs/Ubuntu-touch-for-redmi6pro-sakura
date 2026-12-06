@@ -3,6 +3,17 @@
 # Installed to /usr/lib/udev/rules.d/70-sakura.rules inside the rootfs by the device
 # overlay. Halium exposes the Android drivers through /dev, and the Ubuntu Touch services
 # (Mir, PulseAudio, sensorfw, lomiri-system-settings) need non-root access to them.
+#
+# Rule of thumb for this file: only use a group that EXISTS in the Ubuntu Touch rootfs and
+# that has a member. `getent group` on the shipped rootfs shows android_graphics (1003),
+# android_input (1004), android_net (3003), audio (1005), video (44), plugdev (46) and
+# radio (1001), and `phablet` is in all of them. `input` (121), `render` (125) and netdev
+# (101) exist but are EMPTY, so assigning one of them hides the node from every non-root
+# user.
+# scripts/verify-device-hardware.sh enforces this and fails the build otherwise.
+#
+# This file is processed after Ubuntu Touch's own 65-android.rules, and udev applies the
+# LAST matching assignment, so anything set here wins.
 
 # --- Graphics (Adreno 506 via libhybris)
 #
@@ -10,53 +21,76 @@
 # "kgsl")), NOT "graphics", so a SUBSYSTEM=="graphics" match never fires for the GPU.
 # The rule has to match on the kernel name instead.
 #
-# The group must exist: this rootfs has android_graphics (gid 1003, phablet is a
-# member, the same group Android's ueventd uses for /dev/graphics/*) and render
-# (gid 125, empty). It has no "graphics" group, so GROUP="graphics" left the node
-# root-only and every GL client fell back to software rendering.
+# The group must exist: this rootfs has android_graphics (phablet is a member, the same
+# group Android's ueventd uses for /dev/graphics/*). It has no "graphics" group, so
+# GROUP="graphics" left the node root-only and every GL client fell back to software
+# rendering.
 KERNEL=="kgsl-3d0", GROUP="android_graphics", MODE="0660"
 KERNEL=="kgsl-2d*", GROUP="android_graphics", MODE="0660"
 KERNEL=="kgsl", GROUP="android_graphics", MODE="0660"
-# ION is the buffer allocator gralloc hands to libhybris; the GSI's ueventd.rc
-# already opens /dev/kgsl 0666, but /dev/ion is only reachable through this rule.
+# ION is the buffer allocator gralloc hands to libhybris; the GSI's ueventd.rc already
+# opens /dev/kgsl 0666, but /dev/ion is only reachable through this rule.
 KERNEL=="ion", GROUP="android_graphics", MODE="0660"
 KERNEL=="msm_vidc*", MODE="0660", GROUP="video"
 
 # --- Display / framebuffer
-# CONFIG_FB_MSM_MDSS provides the framebuffer (there is no CONFIG_DRM in this
-# kernel, so no /dev/dri/card0 and no DRM render node).
+# CONFIG_FB_MSM_MDSS provides the framebuffer (there is no CONFIG_DRM in this kernel, so
+# no /dev/dri/card0 and no DRM render node).
 SUBSYSTEM=="graphics", KERNEL=="fb*", MODE="0660", GROUP="video"
 
-# --- Camera (two sensors: imx486 main, ov5675 front)
+# --- Touchscreen and keys
+#
+# sakura uses a FocalTech FT5446 (or Synaptics DSX on some units) panel, and the kernel
+# exposes it as a normal evdev device: /dev/input/eventN. There is no /dev/ft5446.
+#
+# 65-android.rules already assigns event* to android_input, which `phablet` is in. This
+# file used to reassign them to GROUP="input", a group with no members, which silently
+# removed the touchscreen from Mir's reach (udev takes the last match). Keep android_input.
+SUBSYSTEM=="input", KERNEL=="event*", GROUP="android_input", MODE="0660"
+SUBSYSTEM=="input", KERNEL=="input*", GROUP="android_input", MODE="0660"
+
+# --- Camera (two sensors: imx486 or ov12a10 main, ov5675 or s5k5e8 front, by SKU)
+# The Android camera HAL owns the sensor; Ubuntu Touch only needs the V4L2/media nodes.
 SUBSYSTEM=="video4linux", MODE="0660", GROUP="video"
 KERNEL=="video*", MODE="0660", GROUP="video"
 SUBSYSTEM=="media", MODE="0660", GROUP="video"
 
-# --- Audio (WCD9335 codec, msm-pcm)
+# --- Audio (WCD9335 "tasha" codec, SLIMbus, msm-pcm / q6 DSP)
+# The Android audio HAL is driven by PulseAudio's module-droid, which runs per-user and
+# reaches the DSP through /dev/snd. `audio` exists and has phablet.
 SUBSYSTEM=="sound", KERNEL=="card*", MODE="0660", GROUP="audio"
 KERNEL=="msm*_pcm*", MODE="0660", GROUP="audio"
 KERNEL=="controlC*", MODE="0660", GROUP="audio"
 KERNEL=="pcmC*", MODE="0660", GROUP="audio"
 
-# --- Touchscreen (ft5406 / novatek, depends on the panel variant)
-SUBSYSTEM=="input", KERNEL=="event*", MODE="0660", GROUP="input"
-SUBSYSTEM=="input", KERNEL=="input*", MODE="0660", GROUP="input"
-
-# --- Sensors (accelerometer, proximity, light via SSC)
+# --- Sensors (accelerometer, proximity, light, compass through SSC)
+# CONFIG_SENSORS_SSC gives /dev/sensors; sensorfw and the Android sensor HAL use it.
 SUBSYSTEM=="iio", MODE="0660", GROUP="plugdev"
 KERNEL=="sensors*", MODE="0660", GROUP="plugdev"
 
-# --- Fingerprint (FPC1020 / Goodix, selected by the Android HAL)
-SUBSYSTEM=="fpc1020", MODE="0660", GROUP="plugdev"
+# --- Fingerprint (FPC1020 or Goodix GF3208, selected by the Android HAL)
+#
+# The FPC driver (drivers/input/fingerprint/fpc/fpc1020_platform_tee.c) is a platform
+# driver that only exports sysfs attributes - it creates no character device, so the old
+# `SUBSYSTEM=="fpc1020"` rule matched nothing at all. The Goodix driver does create
+# /dev/goodix_fp in class "goodix_fp" (drivers/input/fingerprint/goodix/gf_spi.c).
+KERNEL=="goodix_fp", GROUP="plugdev", MODE="0660"
+SUBSYSTEM=="goodix_fp", GROUP="plugdev", MODE="0660"
 
-# --- Vibration motor (qcom vibrator)
-SUBSYSTEM=="leds", KERNEL=="vibrator", MODE="0660", GROUP="input"
-SUBSYSTEM=="timed_output", KERNEL=="vibrator", MODE="0660", GROUP="input"
+# --- Vibration motor (qpnp vibrator via timed_output/leds)
+# repowerd runs as root and drives /sys/class/timed_output/vibrator; these rules only
+# matter if a userspace client opens the node directly.
+SUBSYSTEM=="leds", KERNEL=="vibrator", MODE="0660", GROUP="android_input"
+SUBSYSTEM=="timed_output", KERNEL=="vibrator", MODE="0660", GROUP="android_input"
 
 # --- Modem / telephony control channels
 KERNEL=="smd*", MODE="0660", GROUP="radio"
 KERNEL=="rmnet*", MODE="0660", GROUP="radio"
 
-# --- Wi-Fi (qcacld) and Bluetooth (btqsoc)
-SUBSYSTEM=="net", KERNEL=="wlan*", MODE="0660", GROUP="netdev"
-KERNEL=="bt_rfkill", MODE="0660", GROUP="netdev"
+# --- Wi-Fi (prima/pronto built into the kernel) and Bluetooth
+# Bluetooth itself is the Android HAL bridged by bluebinder over /dev/vhci (that needs
+# CONFIG_BT_HCIVHCI, pinned in device/halium.config). Both services run as root, so these
+# rules are for tools run by the phablet user.
+SUBSYSTEM=="net", KERNEL=="wlan*", MODE="0660", GROUP="android_net"
+KERNEL=="bt_rfkill", MODE="0660", GROUP="android_input"
+KERNEL=="vhci", MODE="0660", GROUP="android_net"
