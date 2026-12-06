@@ -109,6 +109,13 @@ REQUIRED=(
     # (docs/HARDWARE_AUDIT.md). BT_LE covers BLE peripherals.
     CONFIG_BT_HCIVHCI=y
     CONFIG_BT_LE=y
+    # BT_RFCOMM/BT_BNEP/BT_HIDP all depend on BT_BREDR, which sakura_defconfig turns off;
+    # without BT_BREDR=y Kconfig drops them and the profiles silently do not exist.
+    CONFIG_BT_BREDR=y
+    CONFIG_BT_RFCOMM=y
+    CONFIG_BT_RFCOMM_TTY=y
+    CONFIG_BT_BNEP=y
+    CONFIG_BT_HIDP=y
 )
 
 # Binder devices the libhybris/Android side expects (order-insensitive check).

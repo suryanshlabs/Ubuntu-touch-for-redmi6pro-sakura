@@ -58,7 +58,7 @@ YAML, udev rules, one systemd drop-in).
 | 7 | Storage, SD card, USB storage | CONFIGURED | `CONFIG_MMC`, `CONFIG_MMC_SDHCI_MSM`, `EXT4_FS(+SECURITY/ACL)`, `F2FS_FS`, `EXFAT_FS`, `VFAT_FS`, `FUSE_FS`, `USB_STORAGE`; `udisks2`; installer requires an already-ext4, unencrypted `/data` | no automatic formatting (by design) |
 | 8 | USB, OTG, gadget | CONFIGURED | `USB_GADGET`, `USB_CONFIGFS(_F_FS/_F_MTP/_F_RNDIS…)`, `USB_DWC3_DUAL_ROLE`, `USB_MSM_OTG`, `USB_XHCI/HCD` for host mode; `usb-moded` + `usb-moded-ubports-config` | OTG host mode is a separate claim from the installer's OTG *source detection* |
 | 9 | Wi-Fi | CONFIGURED *(firmware on the phone)* | `CONFIG_PRONTO_WLAN=y` (prima/pronto driver for the integrated WCNSS), `CONFIG_CFG80211=y`, `CONFIG_RFKILL=y`; `NetworkManager`, `wpa_supplicant` enabled; `wlan*` udev rule | firmware (`WCNSS_qcom_wlan_nv.bin`, `WCNSS_qcom_cfg.ini`) lives on `/vendor/firmware_mnt`, reached through `firmware_class.path` in the cmdline — only the phone can confirm it loads |
-| 10 | Bluetooth | **BROKEN at kernel level — fixed, needs a kernel rebuild** | `# CONFIG_BT_HCIVHCI is not set` and `# CONFIG_BT_LE is not set` in the shipped config; `bluebinder.service` is enabled and needs `/dev/vhci`; `# CONFIG_BT_HCIUART is not set` too | every possible transport was missing: Android HAL→`/dev/vhci` (needed by BlueBinder) plus BLE profiles. Pinned in `device/halium.config`; verify with `ls -l /dev/vhci` after the rebuild |
+| 10 | Bluetooth | **BROKEN at kernel level — fixed, needs a kernel rebuild** | `# CONFIG_BT_HCIVHCI is not set`, `# CONFIG_BT_LE is not set` and `# CONFIG_BT_BREDR is not set` in `sakura_defconfig`; `bluebinder.service` is enabled and needs `/dev/vhci`; `# CONFIG_BT_HCIUART is not set` too | no transport and no profile stack: Android HAL→`/dev/vhci` (BlueBinder) plus LE and the BR/EDR profiles, which Kconfig silently drops without `BT_BREDR`. All pinned in `device/halium.config` and asserted in the packaged `boot.img`; on the device check `ls -l /dev/vhci` and `hciconfig` |
 | 11 | Telephony, SMS, mobile data | CONFIGURED | `ofono.service` enabled, `ofono-binder-plugin`, `ofono-binder-plugin-ext-qti`, `libgrilio-binder1`; `/etc/ofono/ril_subscription.conf` has `[ril_0] socket=/dev/socket/rild`; `rmnet*`/`smd*` udev rules; `CONFIG_USB_CONFIGFS_RMNET_BAM` for the data path | RIL talks to the vendor HAL inside the container; no call/SMS test possible here |
 | 12 | Audio (speaker, earpiece, mic, jack) | CONFIGURED | `CONFIG_SND_SOC`, `CONFIG_SLIMBUS_MSM_NGD`, `CONFIG_SND_SOC_WCD9335`/`QDSP6` built from `techpack/audio` (present in the compiled kernel: `wcd9335`, `q6asm`, `msm_pcm` strings); DTB `msm8953-tasha-snd-card`, `qcom,tasha-slim-pgd`; `pulseaudio` + `pulseaudio-modules-droid-*` + `module-droid-discover` in `touch.pa`; `audio` group has `phablet` | routing/mixer values come from the Android HAL and were not touched |
 | 13 | Camera | CONFIGURED *(userland unverified)* | `CONFIG_MSM_CAMERA`, `CONFIG_MSM_ISPIF`; DTB sensor nodes for all SKUs: `sakura_imx486_ofilm`, `sakura_ov12a10_sunny`, `sakura_ov5675_{ofilm,qtech}`, `sakura_s5k5e8_{ofilm,sunny}`; `cameraplugin-aal`; `video4linux`/`media` udev rules | the AAL plugin is notoriously partial on Halium; report the exact failure from `lomiri-camera-app` logs rather than assuming |
@@ -92,8 +92,18 @@ the kernel VHCI driver, so the option is simply not enabled there. A Halium port
 
 Fix: pin `CONFIG_BT_HCIVHCI=y` plus the host-side profiles BlueZ needs on that link
 (`BT_LE`, `BT_RFCOMM`, `BT_RFCOMM_TTY`, `BT_BNEP`, `BT_HIDP`) in `device/halium.config`,
-and assert `BT_HCIVHCI`/`BT_LE` in `scripts/verify-kernel-config.sh` and
+and assert them in `scripts/verify-kernel-config.sh` and
 `scripts/verify-device-hardware.sh`. No vendor blob, Android base or architecture changed.
+
+There was a second, quieter half to this defect. `BT_RFCOMM` and `BT_BNEP`
+`depends on BT_BREDR`, and `BT_HIDP` on `BT_BREDR && INPUT`, while `sakura_defconfig` sets
+`# CONFIG_BT_BREDR is not set` (Android never needs Classic Bluetooth in the kernel). The
+fragment therefore looked correct and the first CI build of this fix still shipped a
+kernel **without** those three profiles: Kconfig dropped them during `make` with no
+error. The build only caught it because
+`scripts/verify-device-hardware.sh` extracts the config out of the finished `boot.img`
+instead of trusting the fragment or `autoconf.h`. `CONFIG_BT_BREDR=y` is now pinned too, so
+all five profile options are asserted in the merged config and in the packaged image.
 
 **This fix is in the source tree only.** The kernel has to be rebuilt for it to exist on a
 phone; see §5.

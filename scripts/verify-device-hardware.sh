@@ -63,7 +63,9 @@ else
     # Options that contain a *defect found in this audit* must be pinned here, not merely
     # inherited from a defconfig that can change under us. Every driver in this port is
     # built in (no modules are shipped), so a dropped option is a dead subsystem.
-    for opt in CONFIG_BT_HCIVHCI=y CONFIG_BT_LE=y CONFIG_QCOM_KGSL=y CONFIG_ION_MSM=y \
+    for opt in CONFIG_BT_HCIVHCI=y CONFIG_BT_LE=y CONFIG_BT_BREDR=y \
+               CONFIG_BT_RFCOMM=y CONFIG_BT_BNEP=y CONFIG_BT_HIDP=y \
+               CONFIG_QCOM_KGSL=y CONFIG_ION_MSM=y \
                CONFIG_FB_MSM_MDSS=y CONFIG_ANDROID_BINDER_IPC=y CONFIG_OVERLAY_FS=y; do
         if grep -qxF "$opt" "$FRAGMENT"; then
             pass "fragment pins $opt"
@@ -445,6 +447,10 @@ Wi-Fi stack|CONFIG_CFG80211|cfg80211 netlink API NetworkManager needs
 Bluetooth core|CONFIG_BT|BlueZ needs the kernel Bluetooth socket layer
 Bluetooth transport|CONFIG_BT_HCIVHCI|bluebinder exposes the Android HAL over /dev/vhci
 Bluetooth LE|CONFIG_BT_LE|BLE peripherals; unset = no BLE radio at all
+Bluetooth BR/EDR|CONFIG_BT_BREDR|Classic Bluetooth base; RFCOMM/BNEP/HIDP depend on it
+Bluetooth RFCOMM|CONFIG_BT_RFCOMM|serial/DUN profile (depends on BT_BREDR)
+Bluetooth PAN/BNEP|CONFIG_BT_BNEP|network tethering profile (depends on BT_BREDR)
+Bluetooth HID|CONFIG_BT_HIDP|input devices (depends on BT_BREDR && INPUT)
 Audio|CONFIG_SND_SOC|ALSA SoC core for the WCD9335 (tasha) codec
 Camera|CONFIG_MSM_CAMERA|Android camera HAL sensor driver
 Sensors|CONFIG_SENSORS_SSC|/dev/sensors for sensorfw
@@ -608,6 +614,7 @@ PY
             # subsystem|option
             PACKED='
 Bluetooth core|CONFIG_BT
+Bluetooth BR/EDR|CONFIG_BT_BREDR
 Bluetooth transport (/dev/vhci)|CONFIG_BT_HCIVHCI
 Bluetooth LE|CONFIG_BT_LE
 Bluetooth RFCOMM|CONFIG_BT_RFCOMM
